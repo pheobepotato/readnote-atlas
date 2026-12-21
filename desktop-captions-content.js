@@ -6,6 +6,7 @@
   let inFlight = false;
   let keepPaused = false;
   let lastVideoId = "";
+  let disconnectedAt = null;
   let result = null;
   const processed = new Map();
 
@@ -89,7 +90,16 @@
         result,
       };
       const reply = await chrome.runtime.sendMessage({ type: "atlas-desktop-state", state });
-      if (reply?.connected && typeof claimReadnoteDesktopCaptions === "function") claimReadnoteDesktopCaptions();
+      if (reply?.connected) {
+        disconnectedAt = null;
+        if (typeof claimReadnoteDesktopCaptions === "function") claimReadnoteDesktopCaptions();
+      } else if (state.surfaceReady) {
+        // Wait through short restarts. A stopped helper must not suppress PiP forever.
+        disconnectedAt ??= Date.now();
+        if (Date.now() - disconnectedAt >= 12000 && typeof releaseReadnoteDesktopCaptions === "function") {
+          releaseReadnoteDesktopCaptions();
+        }
+      }
       result = null;
       if (reply?.command) await runCommand(reply.command, video, videoId);
     } catch (_) { /* Helper absent or extension reload: leave Atlas untouched. */ }

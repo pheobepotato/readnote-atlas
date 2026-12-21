@@ -119,3 +119,7 @@ footer { margin-top: 28px; color: var(--muted); font-size: 12px; }
   .field-grid { grid-template-columns: 1fr; gap: 0; }
   .wordmark { font-size: 13px; }
 }
+
+.field[hidden] { display: none; }
+.field .transcript-fallback { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.transcript-fallback input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: #0969da; }

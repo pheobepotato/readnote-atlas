@@ -26,11 +26,15 @@
           <div class="section-heading">
             <div>
               <h2>Transcript</h2>
-              <p>Timestamped captions for video reading.</p>
+              <p>Free YouTube captions and local cache are used first.</p>
             </div>
             <span class="step-number">01</span>
           </div>
           <div class="field">
+            <label class="transcript-fallback"><input id="supadataEnabled" type="checkbox" /> Use Supadata if free captions fail</label>
+            <p class="field-help">Optional. Enabling this may consume credits when a video loads.</p>
+          </div>
+          <div class="field" id="supadataField" hidden>
             <label for="supadataApiKey">Supadata API key</label>
             <input id="supadataApiKey" name="supadataApiKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your Supadata key" />
             <p class="field-help">Used only to fetch YouTube captions. <a href="https://dash.supadata.ai/auth/sign-up" target="_blank" rel="noreferrer">Get a key</a></p>
@@ -41,7 +45,7 @@
           <div class="section-heading">
             <div>
               <h2>AI provider</h2>
-              <p>Choose the active provider. Each profile keeps its own key and model.</p>
+              <p>Optional for original captions. Required for translation and summaries. Each profile keeps its own key and model.</p>
             </div>
             <span class="step-number">02</span>
           </div>

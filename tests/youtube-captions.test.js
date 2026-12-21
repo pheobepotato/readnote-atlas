@@ -1,0 +1,68 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const bundle = fs.readFileSync(path.join(__dirname, "../youtube-captions.js"), "utf8");
+const id = "abcdefghijk";
+const base = "https://www.youtube.com";
+const track = (languageCode, kind) => ({
+  languageCode, kind, baseUrl: base + "/api/timedtext?v=" + id + "&lang=" + languageCode,
+});
+
+function player(tracks) {
+  const requests = [];
+  const info = {
+    videoDetails: { videoId: id },
+    captions: { playerCaptionsTracklistRenderer: { captionTracks: tracks } },
+  };
+  const context = {
+    URL, AbortSignal, location: new URL(base + "/watch?v=" + id),
+    document: { getElementById: () => ({ getPlayerResponse: () => info }), querySelector: () => null },
+    async fetch(url) {
+      requests.push(url);
+      return { ok: true, json: async () => ({ events: [
+        { tStartMs: 0 },
+        { tStartMs: 1250, dDurationMs: 865, segs: [{ utf8: "First" }, { utf8: " line" }] },
+      ] }) };
+    },
+  };
+  vm.runInNewContext(bundle, context);
+  return { context, info, requests, read: () => context.ReadnoteCaptions.readPlayerCaptions(id) };
+}
+
+test("bundled caption reader prefers manual English and keeps millisecond offsets", async () => {
+  const h = player([track("fr"), track("en", "asr"), track("en-US")]);
+  const result = await h.read();
+  assert.equal(h.requests[0].searchParams.get("lang"), "en-US");
+  assert.equal(h.requests[0].searchParams.get("fmt"), "json3");
+  assert.deepEqual({ ...result.content[0] }, { text: "First line", offset: 1250, duration: 865 });
+});
+
+test("player reader rejects stale navigation and off-site tracks before fetching", async () => {
+  const english = track("en");
+  const h = player([english]);
+  h.info.videoDetails.videoId = "previous";
+  assert.equal(await h.read(), null);
+  h.info.videoDetails.videoId = id;
+  english.baseUrl = english.baseUrl.replace(base, "https://example.org");
+  assert.equal(await h.read(), null);
+  assert.equal(h.requests.length, 0);
+});
+
+test("open transcript is reused unless its search would omit rows", async () => {
+  const h = player([]);
+  let value = "";
+  h.context.document.querySelector = () => ({
+    querySelector: () => ({ value }),
+    querySelectorAll: () => ["1:00:01", "1:00:05"].map(stamp => ({
+      querySelector: selector => ({ textContent: selector.includes("imestamp") ? stamp : "Hello" }),
+    })),
+  });
+  const result = await h.read();
+  assert.equal(result.content[0].offset, 3601000);
+  assert.equal(result.content[0].duration, 4000);
+  value = "search";
+  assert.equal(await h.read(), null);
+  assert.equal(h.requests.length, 0);
+});

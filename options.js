@@ -98,6 +98,9 @@ const YTD_OPTIONS = (() => {
     const modelInput = doc.getElementById("aiModel");
     const baseUrlInput = doc.getElementById("aiBaseUrl");
     const supadataInput = doc.getElementById("supadataApiKey");
+    const supadataEnabled = doc.getElementById("supadataEnabled");
+    const toggleFallback = () => { doc.getElementById("supadataField").hidden = !supadataEnabled.checked; };
+    supadataEnabled.addEventListener("change", toggleFallback);
     const status = doc.getElementById("saveStatus");
     const dataStatus = doc.getElementById("dataStatus");
     let profiles = {};
@@ -142,6 +145,8 @@ const YTD_OPTIONS = (() => {
         const settings = migration.settings;
         profiles = cloneProfiles(settingsApi, settings);
         supadataInput.value = settings.supadataApiKey;
+        supadataEnabled.checked = settings.supadataEnabled;
+        toggleFallback();
         showProvider(settings.provider);
         if (migration.migrated) {
           await storage.set({ [settingsApi.STORAGE_KEY]: settingsApi.serialize(settings) });
@@ -172,19 +177,18 @@ const YTD_OPTIONS = (() => {
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       captureProfile();
-      const settings = settingsApi.normalize({ provider: activeProvider, providerConfigs: profiles, supadataApiKey: supadataInput.value });
-      if (!settings.supadataApiKey) { status.textContent = "Add a Supadata API key."; return; }
-      if (!settings.aiApiKey) { status.textContent = `Add a ${settingsApi.providerLabel(settings.provider)} API key.`; return; }
-      if (!settings.aiModel || !settings.aiBaseUrl) { status.textContent = "Add a model and base URL."; return; }
+      const settings = settingsApi.normalize({ provider: activeProvider, providerConfigs: profiles, supadataApiKey: supadataInput.value, supadataEnabled: supadataEnabled.checked });
+      if (settings.supadataEnabled && !settings.supadataApiKey) { status.textContent = "Add a Supadata API key."; return; }
+      if (settings.aiApiKey && (!settings.aiModel || !settings.aiBaseUrl)) { status.textContent = "Add a model and base URL."; return; }
       status.textContent = "Saving…";
       try {
-        if (!(await requestProviderPermission(root, settingsApi, settings))) {
+        if (settings.aiApiKey && !(await requestProviderPermission(root, settingsApi, settings))) {
           status.textContent = "Allow access to the custom API origin to continue.";
           return;
         }
         await storage.set({ [settingsApi.STORAGE_KEY]: settingsApi.serialize(settings) });
         profiles = cloneProfiles(settingsApi, settings);
-        status.textContent = `${settingsApi.providerLabel(settings.provider)} is active.`;
+        status.textContent = settings.aiApiKey ? `${settingsApi.providerLabel(settings.provider)} is active.` : "Saved. Original captions only.";
       } catch (_error) { status.textContent = "Could not save settings."; }
     });
 

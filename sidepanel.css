@@ -1643,3 +1643,7 @@ body {
   color: var(--text-secondary);
   font-size: 13px;
 }
+
+#importCaptions { max-width: 100%; padding-top: 16px; border-top: 1px solid var(--border); }
+#importCaptions label { font-size: 13px; font-weight: 600; }
+#captionFile { display: block; max-width: 100%; margin: 10px auto; font-size: 12px; }

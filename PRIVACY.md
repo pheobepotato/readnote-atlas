@@ -1,6 +1,6 @@
 # Privacy
 
-Updated: September 15, 2026
+Updated: December 21, 2026
 
 Readnote Atlas is a local-first, bring-your-own-key Chrome extension. It has no Readnote Atlas account, developer-operated cloud backend, analytics, advertising, or telemetry.
 
@@ -40,7 +40,9 @@ returns to YouTube. Quit the helper from its menu-bar icon to stop the service.
 
 On YouTube, native caption retrieval, pretranslation, and overview generation may begin automatically when a video loads. Opening the side panel is not required for those provider requests. Local-first storage does not mean offline AI processing.
 
-- **Supadata:** receives the canonical YouTube watch URL and the user's Supadata key to return a native timestamped transcript.
+- **YouTube** supplies captions through the watch page, transcript panel or player. A bundled open-source fallback requests public captions directly from YouTube without cookies.
+- **Supadata** receives the canonical watch URL and saved key only if explicitly enabled and free sources fail. This option defaults to off, including for previously saved keys.
+- **Local subtitle import** stores parsed text and timestamps in the video cache. Optional whisper.cpp transcription runs locally on a file you supply. Audio stays local. Imported text follows the same AI processing settings as other transcripts.
 - **Selected video AI provider:** DeepSeek, OpenAI, Google Gemini, OpenRouter, or a user-configured OpenAI-compatible endpoint receives the transcript segments or video context needed for a requested translation, overview, explanation, or note-cleanup action.
 - **Optional article translation provider:** DeepSeek, OpenAI, or MiniMax receives only the article paragraphs requested through the companion.
 - **Optional Notion sync:** Notion receives only the excerpt, note context, and source link being saved to the configured page.

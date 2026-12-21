@@ -3,7 +3,7 @@
  *
  * This is the "brain" of the extension. It runs in the background and handles:
  * 1. Opening the side panel when the user clicks the extension icon
- * 2. Fetching YouTube transcripts via Supadata API
+ * 2. Reading cached and native YouTube transcripts
  * 3. Calling the configured AI provider to analyze the transcript
  * 4. Sending results back to the side panel
  *
@@ -15,6 +15,7 @@
 // chrome.storage.local and are never part of the extension source.
 importScripts("settings.js", "transcript.js", "knowledge.js", "library.js");
 importScripts("desktop-captions-background.js");
+importScripts("youtube-captions.js");
 
 const DEBUG = false;
 const AI_PROVIDER_IDLE_TIMEOUT_MS = 50_000;
@@ -53,7 +54,6 @@ const OVERLAY_SEGMENT_LIMITS = Object.freeze({
   maxSeconds: 8,
 });
 const COMPANION_URL = "http://127.0.0.1:8791";
-const overlayTranscriptRequests = new Map();
 const overlayTranslationCacheWrites = new Map();
 const overviewAnalysisRequests = new Map();
 let libraryWriteQueue = Promise.resolve();
@@ -485,8 +485,15 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
  */
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // We need to return true to indicate we'll respond asynchronously
+  if (message.action === "importCaptions" && sender.url === chrome.runtime.getURL("sidepanel.html")) {
+    importCaptions(message.videoId, message.text)
+      .then(sendResponse)
+      .catch(() => sendResponse({ success: false }));
+    return true;
+  }
+
   if (message.action === "fetchTranscript") {
-    handleFetchTranscript(message.videoId)
+    handleFetchTranscript(message.videoId, sender.tab?.id ?? message.tabId, true)
       .then(sendResponse)
       .catch((err) => sendResponse({ error: err.message }));
     return true; // Keep the message channel open for async response
@@ -549,6 +556,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       message.selectedText,
       message.personalNote,
       message.noteOnly,
+      sender.tab?.id,
     )
       .then(sendResponse)
       .catch((err) => sendResponse({ success: false, error: err.message }));
@@ -664,7 +672,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     getSettings()
       .then((settings) =>
         sendResponse({
-          hasSupadataKey: !!settings.supadataApiKey,
           hasAiKey: !!settings.aiApiKey,
         }),
       )
@@ -850,7 +857,7 @@ async function getPlayerVideoDetails(tabId) {
 }
 
 // ============================================================
-// TRANSCRIPT FETCHING VIA SUPADATA API
+// TRANSCRIPT SOURCES
 // ============================================================
 
 function normalizeTranscriptPayload(data) {
@@ -881,28 +888,109 @@ function normalizeTranscriptPayload(data) {
   };
 }
 
-/**
- * Fetches the transcript for a YouTube video using Supadata API.
- *
- * Supadata is a specialized service that reliably extracts transcripts
- * from YouTube videos. It handles all the complexity of parsing YouTube's
- * internal data structures, dealing with different caption formats, etc.
- *
- * API Docs: https://docs.supadata.ai
- *
- * @param {string} videoId - The YouTube video ID (e.g., "dQw4w9WgXcQ")
- * @returns {Object} - { success, transcript, transcriptText, language } or { success: false, error }
- */
-async function handleFetchTranscript(videoId) {
-  try {
-    const settings = await getSettings();
-    if (!settings.supadataApiKey) {
-      return {
-        success: false,
-        error: "NO_SUPADATA_KEY",
-        message: "Supadata API key not configured. Open Readnote Atlas Settings.",
-      };
+// One cache and one in-flight request per video, shared by player, panel and notes.
+const transcriptRequests = new Map();
+const retryCaptionsAfter = new Map();
+const digestLifetime = 30 * 24 * 60 * 60 * 1000;
+
+async function handleFetchTranscript(videoId, tabId, manual = false) {
+  YTD_SETTINGS.canonicalYouTubeUrl(videoId);
+  if (transcriptRequests.has(videoId)) return transcriptRequests.get(videoId);
+  const request = loadTranscript(videoId, tabId, manual).finally(() => transcriptRequests.delete(videoId));
+  transcriptRequests.set(videoId, request);
+  return request;
+}
+
+async function loadTranscript(videoId, tabId, manual) {
+  const key = `digest_${videoId}`;
+  const cached = (await chrome.storage.local.get(key))[key];
+  if (cached?.transcript?.length && Date.now() - cached.timestamp < digestLifetime) {
+    return {
+      success: true, transcript: cached.transcript, transcriptText: cached.transcriptText,
+      transcriptTextTimestamped: cached.transcriptTimestamped || cached.transcriptTextTimestamped,
+      language: cached.transcriptLanguage, source: cached.transcriptSource || "cache",
+    };
+  }
+  const missing = { success: false, error: "NO_TRANSCRIPT",
+    message: "Could not load captions. Try Show transcript on YouTube and retry, or import a local subtitle file." };
+  if (!manual && retryCaptionsAfter.get(videoId) > Date.now()) return missing;
+
+  let result;
+  for (const source of ["player", "youtube"]) {
+    try {
+      const data = await readTabCaptions(videoId, tabId, source);
+      const normalized = normalizeTranscriptPayload(data);
+      if (normalized.transcript.length) {
+        result = { success: true, ...normalized, source };
+        break;
+      }
+    } catch (error) {
+      debugLog("Caption source unavailable", source, error.name);
     }
+  }
+  if (!result) {
+    const settings = await getSettings();
+    if (settings.supadataEnabled && settings.supadataApiKey) {
+      result = { ...await fetchSupadataTranscript(videoId, settings), source: "supadata" };
+    }
+  }
+  if (!result?.success) {
+    if (retryCaptionsAfter.size >= 100) retryCaptionsAfter.delete(retryCaptionsAfter.keys().next().value);
+    retryCaptionsAfter.set(videoId, Date.now() + 300_000);
+    return result || missing;
+  }
+  retryCaptionsAfter.delete(videoId);
+  await saveTranscript(videoId, result);
+  return result;
+}
+
+async function readTabCaptions(videoId, tabId, source) {
+  if (!Number.isInteger(tabId)) return null;
+  const tab = await chrome.tabs.get(tabId);
+  const url = new URL(tab.url);
+  if (!["https://www.youtube.com", "https://youtube.com"].includes(url.origin) ||
+      url.pathname !== "/watch" || url.searchParams.get("v") !== videoId) return null;
+  const target = { tabId };
+  // Only the native reader needs access to YouTube's player. Run the public
+  // library in Chrome's isolated content world, with no page globals or keys.
+  if (source === "youtube") {
+    await chrome.scripting.executeScript({ target, files: ["youtube-captions.js"] });
+  }
+  const [frame] = await chrome.scripting.executeScript({
+    target, args: [videoId], world: source === "player" ? "MAIN" : "ISOLATED",
+    func: source === "player" ? ReadnoteCaptions.readPlayerCaptions : id => ReadnoteCaptions.readPublicCaptions(id),
+  });
+  return frame?.result;
+}
+
+async function importCaptions(videoId, text) {
+  YTD_SETTINGS.canonicalYouTubeUrl(videoId);
+  const parsed = normalizeTranscriptPayload(ReadnoteCaptions.parseSubtitleFile(text));
+  if (!parsed.transcript.length) return { success: false };
+  // Import is offered only for missing captions. Keep any concurrent successful fetch.
+  await transcriptRequests.get(videoId);
+  const key = `digest_${videoId}`;
+  const cached = (await chrome.storage.local.get(key))[key];
+  if (!cached?.transcript?.length || Date.now() - cached.timestamp >= digestLifetime) {
+    await saveTranscript(videoId, { ...parsed, source: "local" });
+  }
+  retryCaptionsAfter.delete(videoId);
+  return { success: true };
+}
+
+async function saveTranscript(videoId, result) {
+  const key = `digest_${videoId}`;
+  const latest = (await chrome.storage.local.get(key))[key];
+  await chrome.storage.local.set({ [key]: {
+    ...(latest && Date.now() - latest.timestamp < digestLifetime ? latest : {}),
+    transcript: result.transcript, transcriptText: result.transcriptText,
+    transcriptTimestamped: result.transcriptTextTimestamped, transcriptLanguage: result.language,
+    transcriptSource: result.source, timestamp: Date.now(),
+  } });
+}
+
+async function fetchSupadataTranscript(videoId, settings) {
+  try {
 
     // Share only the canonical watch URL. This strips playlist, referral,
     // timestamp, and other browsing parameters from the active tab URL.
@@ -918,6 +1006,7 @@ async function handleFetchTranscript(videoId) {
     // Make the API request
     const response = await fetch(apiUrl.toString(), {
       method: "GET",
+      signal: AbortSignal.timeout(15000),
       headers: {
         "x-api-key": settings.supadataApiKey,
       },
@@ -1228,38 +1317,17 @@ async function handleGetOverlayState(videoId, tabId) {
   const mode = ReadnoteTranscript.isDisplayMode(configuredMode)
     ? configuredMode
     : ReadnoteTranscript.DEFAULT_DISPLAY_MODE;
-  if (!cached?.transcript?.length) {
-    let request = overlayTranscriptRequests.get(videoId);
-    if (!request) {
-      request = handleFetchTranscript(videoId).finally(() => {
-        overlayTranscriptRequests.delete(videoId);
-      });
-      overlayTranscriptRequests.set(videoId, request);
-    }
-    const transcriptResult = await request;
-    if (!transcriptResult?.success) {
-      return {
-        success: false,
-        pending: false,
-        mode,
-        error: transcriptResult?.error || "Transcript unavailable.",
-      };
-    }
-    cached = {
-      transcript: transcriptResult.transcript,
-      transcriptText: transcriptResult.transcriptText,
-      transcriptTimestamped: transcriptResult.transcriptTextTimestamped,
-      transcriptLanguage: transcriptResult.language || null,
-      paragraphCache: {},
-      timestamp: Date.now(),
-    };
-    await chrome.storage.local.set({ [cacheKey]: cached });
+  if (mode === "off") return { success: true, mode, segments: [] };
+  if (!cached?.transcript?.length || Date.now() - cached.timestamp >= digestLifetime) {
+    const result = await handleFetchTranscript(videoId, tabId);
+    if (!result.success) return { ...result, pending: false, mode };
+    cached = (await chrome.storage.local.get(cacheKey))[cacheKey];
   }
-
+  const hasAiKey = Boolean((await getSettings()).aiApiKey);
   // The player requests its subtitle state as soon as a video loads. Start the
   // Overview in the background at that same point so opening Atlas later does
   // not introduce a second wait. This never blocks live subtitle rendering.
-  void ensureOverviewForVideo(videoId, tabId, cached);
+  if (hasAiKey) void ensureOverviewForVideo(videoId, tabId, cached);
 
   const translations = cached.paragraphCache || {};
   const segments = ReadnoteTranscript.groupEntries(
@@ -1276,6 +1344,7 @@ async function handleGetOverlayState(videoId, tabId) {
     success: true,
     mode,
     title: cached.videoTitle || "",
+    hasAiKey,
     segments,
   };
 }
@@ -1532,6 +1601,7 @@ async function handleSaveNote(
   selectedText,
   personalNote,
   noteOnly = false,
+  tabId,
 ) {
   try {
     const canonicalVideoUrl = YTD_SETTINGS.canonicalYouTubeUrl(videoId);
@@ -1616,29 +1686,9 @@ async function handleSaveNote(
       return { success: true, note };
     }
 
-    // First, try to get the transcript from the digest cache. The side panel
-    // saves digests to chrome.storage.LOCAL — this used to look in
-    // storage.session (the wrong store), so it missed every time and
-    // refetched the transcript from Supadata on every saved note.
-    let transcript = null;
-    try {
-      const cached = await chrome.storage.local.get(`digest_${videoId}`);
-      if (cached[`digest_${videoId}`]?.transcript) {
-        transcript = cached[`digest_${videoId}`].transcript;
-        debugLog("[Readnote Atlas] Using cached transcript for note");
-      }
-    } catch (e) {
-      debugLog("[Readnote Atlas] No cached transcript, fetching...");
-    }
-
-    // If no cached transcript, fetch it
-    if (!transcript) {
-      const transcriptResult = await handleFetchTranscript(videoId);
-      if (!transcriptResult.success) {
-        return { success: false, error: "Could not fetch transcript" };
-      }
-      transcript = transcriptResult.transcript;
-    }
+    const fetched = await handleFetchTranscript(videoId, tabId);
+    if (!fetched.success) return { success: false, error: "Could not fetch transcript" };
+    const transcript = fetched.transcript;
 
     // Find the transcript line at the current timestamp
     // Look for the line that contains this timestamp (or the closest one before)
@@ -2249,6 +2299,9 @@ async function callAiTranslation(
 // Pure validators are exposed for the repository's Node tests only.
 globalThis.__YTD_TRANSLATION_TESTING__ = {
   normalizeTranscriptPayload,
+  handleFetchTranscript,
+  importCaptions,
+  handleGetOverlayState,
   requestAiCompletion,
   callAiTranslation,
   validateTranscriptBatchRequest,

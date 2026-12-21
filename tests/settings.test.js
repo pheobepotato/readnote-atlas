@@ -21,6 +21,7 @@ test("provider profiles normalize independently and expose the active profile", 
     "provider",
     "providerConfigs",
     "supadataApiKey",
+    "supadataEnabled",
   ]);
   assert.equal(
     settings.chatCompletionsUrl(normalized),
