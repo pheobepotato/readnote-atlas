@@ -317,17 +317,30 @@
 		"[role=\"dialog\"]"
 	].join(", ");
 	var blockTags = "h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,dt,dd,td,th,caption,div,section,article,main,header,aside,[role=\"heading\"],[role=\"paragraph\"],[role=\"listitem\"]";
+	var xParagraph = ".public-DraftStyleDefault-block, [data-block=\"true\"], [data-testid=\"tweetText\"], [role=\"paragraph\"], p";
+	var xControls = [
+		"[role=\"button\"]",
+		"a[href*=\"/status/\"][href*=\"/analytics\"]",
+		"[role=\"group\"]:has(button, [role=\"button\"], a[href*=\"/analytics\"])"
+	].join(", ");
 	/** Assign each visible text node to one block, rather than guessing from text length. */
 	function collectPageTranslationBlocks(sourceId) {
 		if (!document.body) return [];
 		const parts = /* @__PURE__ */ new Map();
 		const view = document.defaultView;
+		const onX = /(^|\.)(x|twitter)\.com$/.test(document.location.hostname);
+		const skip = onX ? excluded + ", " + xControls : excluded;
+		function isInlineWrapper(element, owner) {
+			if (!onX || element.tagName !== "DIV" || element.matches(xParagraph)) return false;
+			if (owner.matches(xParagraph) || element.closest("a, [role=\"link\"]")) return true;
+			const display = view?.getComputedStyle(element).display;
+			return display === "contents" || Boolean(display?.startsWith("inline"));
+		}
 		function visit(element, owner) {
-			if (element.matches(excluded)) return;
+			if (element.matches(skip)) return;
 			if (element.matches("header, aside") && !element.closest("article, main, [role=\"main\"]")) return;
 			const style = view?.getComputedStyle(element);
 			if (style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return;
-			if (element.matches(blockTags) && !(element.matches("p") && owner.matches("li, [role=\"listitem\"]"))) owner = element;
 			for (const node of Array.from(element.childNodes)) if (node.nodeType === Node.TEXT_NODE) {
 				const value = node.textContent ?? "";
 				if (!parts.has(owner) && value.trim()) parts.set(owner, []);
@@ -335,9 +348,11 @@
 			} else if (node instanceof HTMLElement) {
 				if (node.matches("br")) parts.get(owner)?.push("\n");
 				else {
-					const separates = node.matches(blockTags + ",ul,ol,dl,table,tr");
+					const block = node.matches(blockTags) && !isInlineWrapper(node, owner);
+					const separates = block || node.matches("ul,ol,dl,table,tr");
+					const wrapped = node.matches("p") && owner.matches("li, [role=\"listitem\"]");
 					if (separates) parts.get(owner)?.push("\n");
-					visit(node, owner);
+					visit(node, block && !wrapped ? node : owner);
 					if (separates) parts.get(owner)?.push("\n");
 				}
 			}

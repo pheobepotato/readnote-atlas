@@ -12,8 +12,8 @@ const bullets = [
 ];
 const after = 'Some of these principles hold true for Muse and agents generally.';
 
-function reader(html) {
-  const dom = new JSDOM(html, { url: 'https://example.com/article', runScripts: 'outside-only' });
+function reader(html, url = 'https://example.com/article') {
+  const dom = new JSDOM(html, { url, runScripts: 'outside-only' });
   const { window } = dom;
   // jsdom has no layout implementation of innerText.
   Object.defineProperty(window.HTMLElement.prototype, 'innerText', { get() { return this.textContent; } });
@@ -228,4 +228,60 @@ test('hiding during translation keeps late results hidden and pauses subsequent 
     assert.deepEqual(requests, ['First block.', 'Second block.']);
     assert.equal(window.document.querySelectorAll('.rk-translation:not([hidden])').length, 2);
   } finally { release(); dom.window.close(); }
+});
+
+test('X article keeps linked text in its paragraph and skips view counts', async () => {
+  const { dom, window, requests, api } = reader(`<article>
+    <div data-testid="twitter-article-title">Annual outlook</div>
+    <div role="group"><a href="/author/status/1/analytics"><span>46M</span></a></div>
+    <div data-testid="twitter-article-rich-text-view">
+      <div class="public-DraftStyleDefault-block" data-block="true"><span>Each </span><a href="/one"><div style="display:inline">year brings changes</div></a><span>. Events (</span><div style="display:inline-block"><a href="/two"><span>Project 4.5</span></a></div><span>) feel distant.</span></div>
+    </div>
+  </article>`, 'https://x.com/author/status/1');
+  try {
+    await api.translatePage();
+    assert.deepEqual(requests, ['Annual outlook', 'Each year brings changes. Events (Project 4.5) feel distant.']);
+    const paragraph = window.document.querySelector('[data-block]');
+    assert.equal(paragraph.lastElementChild.className, 'rk-translation');
+    assert.equal(paragraph.lastElementChild.textContent, `中文：${requests[1]}`);
+    assert.equal(window.document.querySelectorAll('article .rk-translation').length, 2);
+  } finally { dom.window.close(); }
+});
+
+test('X Draft paragraphs keep split links, punctuation and real numbers across retries', async () => {
+  const { dom, window, requests, api } = reader(`<article>
+    <div role="group"><div role="button">3.1K</div><div>46M</div></div>
+    <div data-block="true"><div class="public-DraftStyleDefault-block"><span>See (</span><a href="/math"><div>Ma</div><div>th</div></a><span>).</span><span hidden>Hidden</span></div></div>
+    <div data-block="true">Revenue reached <div><a href="/data">46M</a></div>.</div>
+    <div><a href="/user/status/3/analytics"><div>75K</div></a></div>
+  </article>`, 'https://x.com/i/article/1');
+  try {
+    await api.translatePage();
+    await api.translatePage();
+    assert.deepEqual(requests, ['See (Math).', 'Revenue reached 46M.']);
+    assert.equal(window.document.querySelectorAll('[data-block] .rk-translation').length, 2);
+    assert.equal(window.document.querySelector('a .rk-translation, [role="group"] .rk-translation'), null);
+    assert.equal(window.document.querySelector('a[href="/math"]').textContent, 'Math');
+  } finally { dom.window.close(); }
+});
+
+test('X inline wrappers work without Draft markers and leave neighboring paragraphs separate', async () => {
+  const { dom, requests, api } = reader(`<article>
+    <div>See (<div style="display:inline-flex"><a href="/a"><div>details</div></a></div>).</div>
+    <div>More <a href="/b"><div>here</div></a>.</div>
+  </article>`, 'https://mobile.twitter.com/author/status/1');
+  try {
+    await api.translatePage();
+    assert.deepEqual(requests, ['See (details).', 'More here.']);
+  } finally { dom.window.close(); }
+});
+
+test('other sites retain regular block and group handling', async () => {
+  const { dom, requests, api } = reader(`<div role="group"><button>Toggle</button>
+    <div data-block="true"><div>First paragraph.</div><div>Second paragraph.</div></div>
+    <a href="/user/status/3/analytics">Analytics guide</a></div>`, 'https://examplex.com/');
+  try {
+    await api.translatePage();
+    assert.deepEqual(requests, ['First paragraph.', 'Second paragraph.', 'Analytics guide']);
+  } finally { dom.window.close(); }
 });
