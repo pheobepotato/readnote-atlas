@@ -12,22 +12,35 @@ const excluded = [
 ].join(', ');
 const blockTags = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,dt,dd,td,th,caption,div,section,article,main,header,aside,[role="heading"],[role="paragraph"],[role="listitem"]';
 
+const xParagraph = '.public-DraftStyleDefault-block, [data-block="true"], [data-testid="tweetText"], [role="paragraph"], p';
+const xControls = [
+  '[role="button"]', 'a[href*="/status/"][href*="/analytics"]',
+  '[role="group"]:has(button, [role="button"], a[href*="/analytics"])'
+].join(', ');
+
 /** Assign each visible text node to one block, rather than guessing from text length. */
 export function collectPageTranslationBlocks(sourceId: string): PageTranslationBlock[] {
   if (!document.body) return [];
   const parts = new Map<HTMLElement, string[]>();
   const view = document.defaultView;
+  const onX = /(^|\.)(x|twitter)\.com$/.test(document.location.hostname);
+  const skip = onX ? excluded + ', ' + xControls : excluded;
+
+  // X renders parts of a single link as nested divs. They should neither
+  // own a translation nor insert whitespace into the surrounding sentence.
+  function isInlineWrapper(element: HTMLElement, owner: HTMLElement): boolean {
+    if (!onX || element.tagName !== 'DIV' || element.matches(xParagraph)) return false;
+    if (owner.matches(xParagraph) || element.closest('a, [role="link"]')) return true;
+    const display = view?.getComputedStyle(element).display;
+    return display === 'contents' || Boolean(display?.startsWith('inline'));
+  }
 
   function visit(element: HTMLElement, owner: HTMLElement): void {
-    if (element.matches(excluded)) return;
+    if (element.matches(skip)) return;
     if (element.matches('header, aside') && !element.closest('article, main, [role="main"]')) return;
     const style = view?.getComputedStyle(element);
     if (style?.display === 'none' || style?.visibility === 'hidden' || style?.visibility === 'collapse') return;
 
-    // Wrapped paragraphs belong to their list item; nested lists still own their own text.
-    if (element.matches(blockTags) && !(element.matches('p') && owner.matches('li, [role="listitem"]'))) {
-      owner = element;
-    }
     for (const node of Array.from(element.childNodes)) {
       if (node.nodeType === Node.TEXT_NODE) {
         const value = node.textContent ?? '';
@@ -37,9 +50,12 @@ export function collectPageTranslationBlocks(sourceId: string): PageTranslationB
         if (node.matches('br')) {
           parts.get(owner)?.push('\n');
         } else {
-          const separates = node.matches(blockTags + ',ul,ol,dl,table,tr');
+          const block = node.matches(blockTags) && !isInlineWrapper(node, owner);
+          const separates = block || node.matches('ul,ol,dl,table,tr');
+          // Wrapped paragraphs belong to their list item; nested lists still own their own text.
+          const wrapped = node.matches('p') && owner.matches('li, [role="listitem"]');
           if (separates) parts.get(owner)?.push('\n');
-          visit(node, owner);
+          visit(node, block && !wrapped ? node : owner);
           if (separates) parts.get(owner)?.push('\n');
         }
       }
