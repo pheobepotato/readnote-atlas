@@ -23,7 +23,7 @@ https://github.com/pheobepotato/readnote-atlas
 2. 运行 npm install 安装依赖。
 3. 运行 npm run check，确认构建、类型检查、测试和发布审计通过。
 4. 把包含 manifest.json 的仓库目录作为 unpacked Chrome extension 加载。
-5. 打开 Readnote Atlas settings，告诉我 YouTube 字幕和 AI 翻译分别需要哪些 API Key。
+5. 打开 Readnote Atlas settings，说明如何免费读取 YouTube 字幕，以及 AI 翻译需要哪些 API Key。
 6. 加载完成后刷新已经打开的 YouTube 和文章标签页。
 
 不要把 API Key 写入源代码、日志、截图或 commit，也不要改变产品行为。最后告诉我：本地路径、扩展 ID、检查结果，以及仍然需要我手动确认的步骤。
@@ -58,7 +58,9 @@ https://github.com/pheobepotato/readnote-atlas
 
 ### 边听边工作
 
-在 macOS 上，我可以运行可选的桌面字幕助手。YouTube 继续播放时，即使我切换标签、打开其他 App 或最小化 Chrome，Atlas 也会在工作内容上方显示一个紧凑的半透明字幕框。回到 YouTube 后它会隐藏；鼠标移入可以看到播放、前后 15 秒和书签控制。
+在支持文档画中画的 Chrome 上，没有连接桌面助手时，点击 **Captions → Float** 即可打开内置浮窗。新设备也能直接使用 1× 到 2× 倍速、可拖动进度条、前后跳转 15 秒和书签。自动弹出浮窗可能需要 Chrome 授权。
+
+在 macOS 上，我可以运行可选的桌面字幕助手。YouTube 继续播放时，即使我切换标签、打开其他 App 或最小化 Chrome，Atlas 也会在工作内容上方显示一个紧凑的半透明字幕框。回到 YouTube 后它会隐藏；鼠标移入可以看到播放、倍速、进度条、前后 15 秒和书签控制。
 
 ```bash
 npm run desktop:captions -- --extension-id=YOUR_READNOTE_ATLAS_ID
@@ -81,8 +83,8 @@ npm run desktop:captions -- --extension-id=YOUR_READNOTE_ATLAS_ID
 安装命令可以交给 agent 执行。Atlas 在我启用对应功能时会连接这些服务：
 
 - Chrome 116+ 和 Node.js 22.19+；
-- 用于获取 YouTube 原生 transcript 的 Supadata API Key；
-- 一个视频 AI provider 的 API Key，例如 DeepSeek、OpenAI、Google Gemini、OpenRouter 或自定义 OpenAI-compatible endpoint；
+- 读取 YouTube 已有字幕无需 Key。Supadata 仅作为可选备用来源，老用户保存的 Key 仍会保留，开关默认关闭。
+- 翻译和生成 Overview 需要视频 AI provider 的 API Key，例如 DeepSeek、OpenAI、Google Gemini、OpenRouter 或自定义 OpenAI-compatible endpoint；
 - 用于文章翻译和 Obsidian/Notion 同步的本地 companion，地址是 `127.0.0.1:8791`；
 - 用于桌面字幕的 macOS、Node.js 和 Apple Command Line Tools（`swiftc`）。
 
@@ -96,7 +98,7 @@ npm run build              # 构建文章阅读层
 npm test                   # 运行产品与单元测试
 npm run typecheck          # 检查 TypeScript
 npm run check              # 构建、类型检查、测试并审计发布文件
-npm run package            # 生成 dist/readnote-atlas-v0.3.5.zip
+npm run package            # 生成 dist/readnote-atlas-v0.4.0.zip
 npm run companion          # 启动文章翻译和知识库同步
 npm run desktop:captions   # 启动可选的 macOS 字幕助手
 ```
@@ -108,9 +110,11 @@ npm run desktop:captions   # 启动可选的 macOS 字幕助手
 <details>
 <summary>我可能会遇到的问题</summary>
 
-**为什么视频没有翻译？** 视频需要原生 YouTube 字幕、Supadata Key 和已配置的视频 AI provider。本版本暂不支持 Shorts、直播、私密视频和没有原生字幕的视频。
+**为什么视频没有翻译？** 未配置视频 AI 时只显示原文。Atlas 依次检查本地缓存、播放器或已打开的转录面板，再通过内置开源库读取 YouTube 公开字幕。可用性取决于视频和 YouTube 的接口。暂不支持 Shorts、直播和私密视频。
 
-**我的数据在哪里？** 笔记、transcript、缓存、设置和观看进度保存在 Chrome 本地。YouTube 加载后可能开始获取字幕、预翻译和生成 Overview；Supadata 会收到视频 URL，选用的 AI provider 会收到当前操作需要的 transcript 文本或上下文。
+**没有字幕怎么办？** 在 YouTube 打开「显示转录稿」后回到 Atlas 侧栏重试。仍然失败时，可在侧栏导入不超过 1 MB 的 SRT 或 WebVTT。如果有本地 WAV 音频，可安装 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 和模型，运行 `npm run captions:whisper -- recording.wav ggml-base.en.bin`，再导入生成的 `recording.wav.srt`。音频留在本机。新设备需另装命令行工具和模型，工具可放在 `dist/whisper/` 或 PATH 中，省略模型路径时默认读取 `dist/whisper/ggml-tiny.en.bin`。
+
+**我的数据在哪里？** 笔记、transcript、缓存、设置和观看进度保存在 Chrome 本地。YouTube 加载后可能开始获取字幕、预翻译和生成 Overview；仅在手动启用且免费来源失败时，Supadata 才会收到视频 URL。已配置的视频 AI 服务可能收到用于翻译和分析的字幕文本，包括导入的字幕。
 
 **为什么翻译有时还要等？** Atlas 会提前翻译、缓存，并在跳播后优先追赶当前字幕。但新视频、未缓存位置、服务限流或网络延迟仍可能产生等待。
 

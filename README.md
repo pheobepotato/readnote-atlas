@@ -23,7 +23,7 @@ Work through the setup end to end:
 2. Install dependencies with npm install.
 3. Build and verify it with npm run check.
 4. Load the repository as an unpacked Chrome extension from the folder containing manifest.json.
-5. Open the Readnote Atlas settings page and tell me which API keys are needed for YouTube captions and AI translation.
+5. Open the Readnote Atlas settings page and explain free YouTube captions and the optional keys for AI translation.
 6. Refresh any open YouTube and article tabs after loading the extension.
 
 Keep API keys out of source files, logs, screenshots, and commits. Do not change product behavior. At the end, report the local path, extension ID, checks, and any step that still needs my manual approval.
@@ -58,7 +58,9 @@ Videos enter my Watched Library after ten cumulative minutes of real foreground 
 
 ### Listen while I work
 
-On macOS, I can run the optional desktop caption helper. When a YouTube video keeps playing while I switch tabs, move to another app, or minimize Chrome, Atlas shows a compact translucent caption box above my work. Returning to YouTube hides it; hovering reveals playback, ±15-second seek, and bookmark controls.
+On Chrome with Document Picture-in-Picture, **Captions → Float** opens the built-in window when no desktop helper is connected. It includes playback speed (1× to 2×), a draggable timeline, ±15 seconds and bookmarks. Chrome may require permission to float automatically.
+
+On macOS, I can run the optional desktop caption helper. When a YouTube video keeps playing while I switch tabs, move to another app, or minimize Chrome, Atlas shows a compact translucent caption box above my work. Returning to YouTube hides it; hovering reveals playback, speed, timeline, ±15-second seek, and bookmark controls.
 
 ```bash
 npm run desktop:captions -- --extension-id=YOUR_READNOTE_ATLAS_ID
@@ -81,8 +83,8 @@ For an article, I select a passage and choose the annotation or save action that
 The agent can handle the commands. These are the services Atlas connects to when I choose those features:
 
 - Chrome 116+ and Node.js 22.19+;
-- a Supadata API key for native YouTube transcripts;
-- an API key for a video provider such as DeepSeek, OpenAI, Google Gemini, OpenRouter, or a custom OpenAI-compatible endpoint;
+- no key for existing YouTube captions. Supadata is an optional last resort, disabled even if an older installation saved a key.
+- for translation and Overview, an API key for a video provider such as DeepSeek, OpenAI, Google Gemini, OpenRouter, or a custom OpenAI-compatible endpoint;
 - the optional local companion on `127.0.0.1:8791` for article translation and Obsidian/Notion sync;
 - macOS, Node.js, and Apple Command Line Tools (`swiftc`) for desktop captions.
 
@@ -96,7 +98,7 @@ npm run build              # build the article reader
 npm test                   # run product and unit tests
 npm run typecheck          # check TypeScript
 npm run check              # build, typecheck, test, and audit the release set
-npm run package            # create dist/readnote-atlas-v0.3.5.zip
+npm run package            # create dist/readnote-atlas-v0.4.0.zip
 npm run companion          # start article translation and knowledge sync
 npm run desktop:captions   # start the optional macOS caption helper
 ```
@@ -108,9 +110,11 @@ To start the companion, run `npm run companion` and open `http://127.0.0.1:8791/
 <details>
 <summary>Questions I may have</summary>
 
-**Why is a video not translated?** It needs native YouTube captions, a Supadata key, and a configured video AI provider. Shorts, live streams, private videos, and videos without native captions are outside this release.
+**Why is a video not translated?** Without a video AI key, Atlas displays the original captions. It checks the cache, the YouTube player or open transcript, then public YouTube captions through a bundled library. Availability varies by video and can change with YouTube. Shorts, live streams and private videos are unsupported.
 
-**Where is my data?** Notes, transcripts, caches, settings, and watched progress stay in Chrome local storage. YouTube caption fetching, pretranslation, and Overview generation can begin when a video loads. Supadata receives the video URL; the selected AI provider receives the transcript text or context needed for the requested action.
+**What if there are no captions?** Open YouTube’s **Show transcript** and retry in Atlas. If that fails, import an SRT or WebVTT file up to 1 MB from the side panel. For a local WAV file you can run `npm run captions:whisper -- recording.wav ggml-base.en.bin` with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) installed and import `recording.wav.srt`. The optional CLI and model are separate downloads. Atlas looks for `whisper-cli` in `dist/whisper/` or on PATH and defaults to `dist/whisper/ggml-tiny.en.bin` if the model path is omitted. Audio stays on your device.
+
+**Where is my data?** Notes, transcripts, caches, settings, and watched progress stay in Chrome local storage. YouTube caption fetching, pretranslation, and Overview generation can begin when a video loads. Only an enabled Supadata fallback receives the video URL when free sources fail. The selected AI provider can receive transcript text, including imported captions, for translation and analysis.
 
 **Why does a translation sometimes wait?** Atlas pre-translates ahead, caches results, and prioritizes the active cue after a seek. A new video, an uncached position, provider rate limits, or network delay can still add a wait.
 

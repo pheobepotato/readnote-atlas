@@ -97,6 +97,7 @@ var YTD_SETTINGS = (() => {
       aiBaseUrl: active.baseUrl,
       aiModel: active.model,
       supadataApiKey: clean(input.supadataApiKey),
+      supadataEnabled: input.supadataEnabled === true,
     };
   }
 
@@ -113,6 +114,7 @@ var YTD_SETTINGS = (() => {
       provider: normalized.provider,
       providerConfigs: normalized.providerConfigs,
       supadataApiKey: normalized.supadataApiKey,
+      supadataEnabled: normalized.supadataEnabled,
     };
   }
 

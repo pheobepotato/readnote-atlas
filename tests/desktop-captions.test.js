@@ -136,7 +136,7 @@ test('a retried command is acknowledged without seeking twice', async () => {
 });
 
 test('a current desktop caption binary starts without recompiling', async (t) => {
-  const { needsDesktopCaptionBuild } = await import('../scripts/desktop-captions/build-state.mjs');
+  const { needsDesktopCaptionBuild, markDesktopCaptionBuild } = await import('../scripts/desktop-captions/build-state.mjs');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-caption-build-'));
   const executable = path.join(directory, 'AtlasCaptions');
   const sources = [path.join(directory, 'State.swift'), path.join(directory, 'Window.swift')];
@@ -146,8 +146,13 @@ test('a current desktop caption binary starts without recompiling', async (t) =>
   for (const file of sources) fs.utimesSync(file, 100, 100);
   fs.utimesSync(executable, 200, 200);
 
+  assert.equal(needsDesktopCaptionBuild(executable, sources), true, 'unverified legacy binary');
+  markDesktopCaptionBuild(executable, sources);
   assert.equal(needsDesktopCaptionBuild(executable, sources), false);
   fs.utimesSync(sources[1], 300, 300);
+  assert.equal(needsDesktopCaptionBuild(executable, sources), false, 'same contents after update');
+  fs.writeFileSync(sources[1], 'new controls');
+  fs.utimesSync(sources[1], 100, 100);
   assert.equal(needsDesktopCaptionBuild(executable, sources), true);
   fs.unlinkSync(executable);
   assert.equal(needsDesktopCaptionBuild(executable, sources), true);
@@ -167,4 +172,24 @@ test('the local bridge allowlists only valid absolute seek and rate commands', (
   assert.match(bridge, /\["rewind", "playback", "forward", "bookmark", "seek", "rate"\]\.includes\(body\.action\)/);
   assert.match(bridge, /body\.action === "seek"[\s\S]*value < 0/);
   assert.match(bridge, /body\.action === "rate"[\s\S]*\[1, 1\.25, 1\.5, 1\.75, 2\]\.includes\(value\)/);
+});
+
+test('a short restart keeps desktop ownership, a stopped helper releases it', async () => {
+  const h = bridgeHarness();
+  let released = 0;
+  h.context.releaseReadnoteDesktopCaptions = () => { released++; };
+  await h.tick();
+  h.context.Date.now = () => 12000;
+  await h.tick();
+  assert.equal(released, 0);
+  h.context.chrome.runtime.sendMessage = async () => ({ connected: true });
+  await h.tick();
+  h.context.chrome.runtime.sendMessage = async () => ({});
+  await h.tick();
+  h.context.Date.now = () => 13000;
+  await h.tick();
+  assert.equal(released, 0);
+  h.context.Date.now = () => 24000;
+  await h.tick();
+  assert.equal(released, 1);
 });

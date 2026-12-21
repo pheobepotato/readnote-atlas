@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const source = fs.readFileSync(path.join(__dirname, '../content.js'), 'utf8');
 
-function harness({ preference = true, supported = true } = {}) {
+function harness({ preference, supported = true } = {}) {
   const actions = new Map();
   const events = new Map();
   const windows = [];
@@ -154,4 +154,49 @@ test('unsupported media action preserves the manual fallback without throwing', 
 
 test('caption toolbar has no Background / Auto entry', () => {
   assert.doesNotMatch(source, /data-background-captions|>Background<|>Auto<|updateReadnoteBackgroundCaptionControl/);
+});
+
+test('a fresh extension without a native helper can change speed and scrub in floating captions', async () => {
+  const { JSDOM } = require('jsdom');
+  const { window } = new JSDOM('<body></body>');
+  try {
+    window.ResizeObserver = class { observe() {} disconnect() {} };
+    const h = harness();
+    h.document.visibilityState = 'hidden';
+    Object.assign(h.video, { duration: 120, playbackRate: 1 });
+    Object.assign(h.context, { captionWindow: window, ReadnoteTranscript: { activeSegment: () => null } });
+    await h.setup();
+    vm.runInContext(source.slice(source.indexOf('function captionClock'), source.indexOf('function setupReadnoteSubtitleTransform')), h.context);
+    vm.runInContext('readnoteBackgroundCaptionWindow = captionWindow; injectReadnoteBackgroundCaptionWindow(captionWindow);renderReadnoteBackgroundCaptionWindow()', h.context);
+    const rate = window.document.querySelector('[data-caption-rate]');
+    const seek = window.document.querySelector('[data-caption-seek]');
+    assert.ok(rate && seek, 'missing speed selector or progress bar in Chrome fallback');
+    assert.equal(seek.value, '20');
+    rate.value = '1.75';
+    rate.dispatchEvent(new window.Event('change'));
+    assert.equal(h.video.playbackRate, 1.75);
+    seek.value = '87';
+    seek.dispatchEvent(new window.Event('input'));
+    h.events.get('video:timeupdate')();
+    assert.equal(seek.value, '87');
+    seek.dispatchEvent(new window.Event('change'));
+    assert.equal(h.video.currentTime, 87);
+    window.document.querySelector('[data-skip="-15"]').click();
+    assert.equal(h.video.currentTime, 72);
+    window.document.querySelector('[data-skip="15"]').click();
+    assert.equal(h.video.currentTime, 87);
+    assert.equal(h.video.paused, false);
+  } finally { window.close(); }
+});
+
+test('browser captions return after a stopped helper releases the video', async () => {
+  const h = harness();
+  await h.setup();
+  vm.runInContext('claimReadnoteDesktopCaptions()', h.context);
+  await h.leave();
+  assert.equal(h.requests(), 0);
+  h.returnToVideo();
+  vm.runInContext('releaseReadnoteDesktopCaptions()', h.context);
+  await h.leave();
+  assert.equal(h.requests(), 1);
 });

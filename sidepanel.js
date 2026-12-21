@@ -20,6 +20,7 @@ const isYouTubeUrl = (value) => {
 // STATE
 // ============================================================
 
+let videoAiConfigured = false;
 let currentVideoId = null;
 let currentVideoUrl = null;
 let currentAnalysis = null;
@@ -34,7 +35,7 @@ let currentVideoDuration = 0;
 let isAnalysisLoading = false; // Track if analysis is in progress
 let analysisGeneration = 0; // Invalidates Overview results from prior videos.
 let youtubeTabId = null; // Store the YouTube tab ID for reliable messaging
-let errorAction = null;
+
 
 // --- Translation state ---
 // On means an aligned bilingual view everywhere; Off means source text only.
@@ -153,11 +154,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     action: "checkConfig",
   });
 
-  if (!configStatus.hasSupadataKey || !configStatus.hasAiKey) {
-    showConfigError(configStatus);
-    return;
-  }
-
+  videoAiConfigured = Boolean(configStatus.hasAiKey);
   await checkCurrentTab();
 });
 
@@ -314,12 +311,27 @@ function setupEventListeners() {
     tab.addEventListener("click", () => switchTab(tab.dataset.tab));
   });
 
+  document.getElementById("captionFile").addEventListener("change", async event => {
+    const file = event.target.files[0];
+    const videoId = currentVideoId;
+    event.target.value = "";
+    if (!videoId || !file) return;
+    try {
+      if (file.size > 1_000_000) throw new Error("Too large");
+      const text = await file.text();
+      if (videoId !== currentVideoId) return;
+      const result = await chrome.runtime.sendMessage({ action: "importCaptions", videoId, text });
+      if (videoId !== currentVideoId) return;
+      if (!result?.success) throw new Error("Invalid file");
+      await startDigest(videoId, currentVideoUrl);
+      if (youtubeTabId) chrome.tabs.sendMessage(youtubeTabId, { action: "refreshSubtitleOverlay" }).catch(() => {});
+    } catch {
+      if (videoId === currentVideoId) showError("No transcript found", "Import failed. Choose a valid SRT or WebVTT file under 1 MB.");
+    }
+  });
+
   // Error retry
   document.getElementById("errorBtn").addEventListener("click", () => {
-    if (errorAction) {
-      errorAction();
-      return;
-    }
     if (currentVideoId) {
       startDigest(currentVideoId, currentVideoUrl);
     }
@@ -518,6 +530,7 @@ async function startDigest(videoId, videoUrl) {
   // Check cache for this video
   const cached = await loadFromCache(videoId);
   if (cached) {
+    const needsTab = videoChanged || !currentTranscript;
     debugLog("Loading from cache:", videoId);
     currentVideoId = videoId;
     currentVideoUrl = videoUrl;
@@ -558,7 +571,7 @@ async function startDigest(videoId, videoUrl) {
 
     showState("results");
     document.getElementById("tabsNav").style.display = "flex";
-    if (videoChanged) switchTab("overview");
+    if (needsTab) switchTab(videoAiConfigured ? "overview" : "transcript");
 
     // Load notes for this video
     loadNotes(videoId);
@@ -591,17 +604,11 @@ async function startDigest(videoId, videoUrl) {
 
   const transcriptResult = await chrome.runtime.sendMessage({
     action: "fetchTranscript",
-    videoId: videoId,
+    videoId,
+    tabId: youtubeTabId,
   });
-
+  if (videoId !== currentVideoId) return;
   if (!transcriptResult.success) {
-    if (transcriptResult.error === "NO_SUPADATA_KEY") {
-      showError(
-        "API key missing",
-        "Add your Supadata API key in Readnote Atlas Settings.",
-      );
-      return;
-    }
     showError(
       "No transcript found",
       transcriptResult.message || transcriptResult.error,
@@ -622,7 +629,7 @@ async function startDigest(videoId, videoUrl) {
   renderTranscript();
   showState("results");
   document.getElementById("tabsNav").style.display = "flex";
-  switchTab("overview");
+  switchTab(videoAiConfigured ? "overview" : "transcript");
 
   // Load notes for this video
   loadNotes(videoId);
@@ -675,7 +682,7 @@ function getLocalizedPlainText(text, surface, id) {
 }
 
 async function translateInterfaceSegments(surface, segments, rerender) {
-  if (currentTranscriptMode === "off" || !segments.length) return;
+  if (!videoAiConfigured || currentTranscriptMode === "off" || !segments.length) return;
   const generation = translationGeneration;
   const videoId = currentVideoId;
   const missing = segments
@@ -1201,24 +1208,11 @@ function updateLoading(title, subtitle) {
 }
 
 function showError(title, message) {
-  errorAction = null;
+  document.getElementById("importCaptions").hidden = title !== "No transcript found";
   showState("error");
   document.getElementById("errorTitle").textContent = title;
   document.getElementById("errorMessage").textContent = message;
   document.getElementById("errorBtn").textContent = "Try Again";
-}
-
-function showConfigError(configStatus) {
-  const missingKeys = [];
-  if (!configStatus.hasSupadataKey) missingKeys.push("Supadata");
-  if (!configStatus.hasAiKey) missingKeys.push("AI provider");
-
-  showState("error");
-  document.getElementById("errorTitle").textContent = "API Keys Missing";
-  document.getElementById("errorMessage").textContent =
-    `Add your ${missingKeys.join(" and ")} API key${missingKeys.length === 1 ? "" : "s"} in Readnote Atlas Settings.`;
-  document.getElementById("errorBtn").textContent = "Open Settings";
-  errorAction = () => chrome.runtime.sendMessage({ action: "openOptions" });
 }
 
 // ============================================================
@@ -1306,6 +1300,11 @@ function switchTab(tabName) {
  * if a prior background request failed or the cached digest predates Overview.
  */
 async function triggerAnalysis() {
+  if (!videoAiConfigured && !currentAnalysis) {
+    const overview = document.getElementById("overviewContent");
+    if (overview) overview.textContent = "Original captions are available under Transcript. Add an AI provider in Settings for translations and summaries.";
+    return;
+  }
   if (!currentTranscriptTimestamped || isAnalysisLoading || currentAnalysis)
     return;
 
@@ -1892,7 +1891,7 @@ async function loadFromCache(videoId) {
     const result = await chrome.storage.local.get(`digest_${videoId}`);
     const cached = result[`digest_${videoId}`];
 
-    if (!cached) return null;
+    if (!cached?.transcript?.length) return null;
 
     // Cache expires after 30 days
     const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
@@ -2758,6 +2757,7 @@ function retryTranslationSegment(index, generation) {
  * remaining rows. Batches are sequential so the provider is never flooded.
  */
 async function translateTranscript() {
+  if (!videoAiConfigured) return;
   const segments = getActiveTranscriptSegments();
   if (!segments.length || currentTranscriptMode === "off") return;
 

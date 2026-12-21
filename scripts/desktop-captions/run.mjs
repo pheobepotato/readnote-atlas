@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { selectSource } from "./state.mjs";
 import { CaptionCommands } from "./commands.mjs";
 import { authorized, mayPair } from "./security.mjs";
-import { needsDesktopCaptionBuild } from "./build-state.mjs";
+import { needsDesktopCaptionBuild, markDesktopCaptionBuild } from "./build-state.mjs";
 
 const sourceDir = fileURLToPath(new URL(".", import.meta.url));
 const root = resolve(sourceDir, "../..");
@@ -45,6 +45,7 @@ if (needsDesktopCaptionBuild(executable, swiftSources)) {
   console.log("Compiling Readnote Atlas desktop captions…");
   const compilation = spawnSync("swiftc", [...swiftSources, "-o", executable], { stdio: "inherit" });
   if (compilation.status !== 0) process.exit(compilation.status || 1);
+  markDesktopCaptionBuild(executable, swiftSources);
 } else {
   console.log("Starting the current Readnote Atlas desktop caption build…");
 }
@@ -112,6 +113,7 @@ server.listen(8792, "127.0.0.1", () => {
   console.log("Waiting for YouTube. No preview or duplicate caption surface opens on startup.");
   console.log("Quit from the Atlas menu-bar icon to stop both app and bridge.");
   app = spawn(executable, [], { stdio: "inherit", env: { ...process.env, READNOTE_DESKTOP_SESSION: token } });
-  app.on("exit", () => server.close(() => process.exit(0)));
+  // Preserve failures for launchd. A deliberate menu-bar quit still exits cleanly.
+  app.on("exit", code => server.close(() => process.exit(code ?? 1)));
 });
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { app?.kill(); server.close(() => process.exit(0)); });

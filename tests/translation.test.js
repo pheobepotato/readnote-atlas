@@ -96,6 +96,7 @@ function loadBackgroundHelpers({
     TextDecoder,
     TextEncoder,
     fetch: fetchImpl,
+    AbortSignal,
     AbortController,
     setTimeout: setTimeoutImpl,
     clearTimeout: clearTimeoutImpl,
@@ -142,6 +143,8 @@ function loadBackgroundHelpers({
     },
   };
   sandbox.globalThis = sandbox;
+  vm.runInNewContext(read("youtube-captions.js"), sandbox);
+  vm.runInNewContext(read("transcript.js"), sandbox);
   vm.runInNewContext(read("background.js"), sandbox);
   sandbox.__YTD_TRANSLATION_TESTING__.__storage = localStorage;
   return sandbox.__YTD_TRANSLATION_TESTING__;
@@ -951,4 +954,89 @@ test('article translation allows provider latency beyond the generic companion t
   assert.equal(result.success, true);
   assert.equal(timers.at(-1).delay, 120_000);
   assert.ok(cleared.includes(timers.length));
+});
+
+function captionHarness({ player, youtube, enabled = false } = {}) {
+  const videoId = "example1234";
+  const calls = [];
+  const settings = require("../settings.js").normalize({
+    supadataApiKey: "previously-saved", supadataEnabled: enabled,
+  });
+  const bg = loadBackgroundHelpers({
+    settings,
+    tabs: {
+      onUpdated: { addListener() {} }, onActivated: { addListener() {} },
+      get: async () => ({ url: "https://www.youtube.com/watch?v=" + videoId }),
+    },
+    scripting: { async executeScript({ world, files }) {
+      if (files) {
+        assert.deepEqual([...files], ["youtube-captions.js"]);
+        return [];
+      }
+      calls.push(world);
+      return [{ result: world === "MAIN" ? player : youtube }];
+    } },
+    fetchImpl: async url => {
+      if (String(url).startsWith("http://127.0.0.1")) return Response.json({ ok: true });
+      calls.push(String(url));
+      return Response.json({ content: [{ text: "Paid fallback.", offset: 1000, duration: 1000 }] });
+    },
+  });
+  return { bg, videoId, calls };
+}
+
+test("player, panel and bookmarks share the free transcript even with a saved Supadata key", async () => {
+  const { bg, videoId, calls } = captionHarness({ youtube: {
+    lang: "en", content: [{ text: "One caption.", offset: 1250, duration: 2000 }],
+  } });
+  const [state, result] = await Promise.all([
+    bg.handleGetOverlayState(videoId, 7), bg.handleFetchTranscript(videoId, 7, true),
+  ]);
+  assert.equal(result.source, "youtube");
+  assert.equal(state.hasAiKey, false);
+  assert.equal(state.segments[0].start, 1.25);
+  assert.equal(result.transcriptTextTimestamped, "[0:01] One caption.");
+  assert.equal((await bg.handleFetchTranscript(videoId, 7)).transcript[0].text, "One caption.");
+  const note = await bg.handleSaveNote(videoId, 2, "Example", "Author");
+  assert.equal(note.note.rawText, "One caption.");
+  assert.deepEqual(calls, ["MAIN", "ISOLATED"]);
+});
+
+test("player wins, Off skips auto fetch, and expired captions are fetched again", async () => {
+  const { bg, videoId, calls } = captionHarness({ enabled: true,
+    player: { lang: "en", content: [{ text: "Native.", offset: 0, duration: 900 }] } });
+  bg.__storage.readnote_bilingual_modes_by_video = { [videoId]: { mode: "off" } };
+  assert.equal((await bg.handleGetOverlayState(videoId, 7)).mode, "off");
+  assert.deepEqual(calls, []);
+  assert.equal((await bg.handleFetchTranscript(videoId, 7)).source, "player");
+  bg.__storage["digest_" + videoId].timestamp = 1;
+  await bg.handleFetchTranscript(videoId, 7);
+  assert.deepEqual(calls, ["MAIN", "MAIN"]);
+});
+
+test("a legacy key is inert, failed requests back off, and Supadata requires explicit opt-in", async () => {
+  const { bg, videoId, calls } = captionHarness();
+  assert.equal((await bg.handleFetchTranscript(videoId, 7)).success, false);
+  await bg.handleFetchTranscript(videoId, 7);
+  assert.deepEqual(calls, ["MAIN", "ISOLATED"]);
+  bg.__storage.ytd_settings.supadataEnabled = true;
+  assert.equal((await bg.handleFetchTranscript(videoId, 7, true)).source, "supadata");
+  assert.equal(calls.length, 5);
+  assert.equal(new URL(calls.at(-1)).origin, "https://api.supadata.ai");
+  assert.equal(new URL(calls.at(-1)).searchParams.get("mode"), "native");
+});
+
+test("Whisper SRT and WebVTT imports preserve sub-second timing and work offline", async () => {
+  for (const file of ["1\r\n00:01:02,345 --> 00:01:04,000\r\nHello\r\nthere!",
+    "WEBVTT\n\n01:02.345 --> 01:04.000 align:start\n<i>Hello</i> there!"]) {
+    const { bg, videoId, calls } = captionHarness();
+    await assert.rejects(bg.importCaptions(videoId, "not captions"));
+    await bg.importCaptions(videoId, file);
+    const result = await bg.handleFetchTranscript(videoId, 7);
+    assert.equal(result.source, "local");
+    assert.equal(result.transcriptText, "Hello there!");
+    assert.equal(result.transcript[0].start, 62.345);
+    assert.equal(result.transcript[0].duration, 1.655);
+    assert.deepEqual(calls, []);
+  }
 });

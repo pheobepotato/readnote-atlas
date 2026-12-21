@@ -30,12 +30,12 @@ an uninstalled native helper.
 - Returning to the YouTube page hides the panel. Pausing an already-visible
   panel retains the last caption; X dismisses it until returning to YouTube.
 - Hover reveals proportional rewind 15s / play-pause / forward 15s controls,
-  plus the normal Atlas bookmark action. Rapid actions are queued and acknowledged.
+  a draggable timeline, playback speed and the normal Atlas bookmark action. Rapid actions are queued and acknowledged.
 - The graphite glass surface is draggable/resizable, left aligned, and auto-fits
   both languages with half-line spacing, in a borderless window.
 - Once the native helper takes over a page session, browser PiP stays suppressed
-  even through short network gaps. After quitting the helper, refresh YouTube
-  to restore browser-only fallback.
+  even through short network gaps. After 12 seconds disconnected, Chrome can
+  use the built-in window again. Automatic opening depends on Chrome permissions.
 
 ## Local data and security
 
@@ -62,7 +62,7 @@ No API keys, existing notes, or provider settings are migrated or overwritten.
 <details>
 <summary>What stays on screen, and how do I stop it?</summary>
 
-An already-visible box retains its last caption when paused. Return to the source YouTube page to hide it, use × to dismiss it, or quit from the helper's menu-bar icon to stop the local service. To restore browser-only PiP after quitting, refresh YouTube.
+An already-visible box retains its last caption when paused. Return to the source YouTube page to hide it, use × to dismiss it, or quit from the helper's menu-bar icon to stop the local service. After disconnecting, choose **Captions → Float** in a browser that supports Document Picture-in-Picture. The built-in window also includes speed and timeline controls.
 
 </details>
 

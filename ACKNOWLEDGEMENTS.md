@@ -29,3 +29,30 @@ Readnote Atlas 的诞生来自两个互补的方向：阅读应该始终与原�
 在此基础上，Readnote Atlas 围绕“原始内容优先、始终中英双语”重新设计了产品，并加入播放器内字幕、流式与前置翻译调度、文章阅读，以及统一的 Obsidian / Notion 知识库工作流。
 
 YouTube Digest v1.2.0 使用 MIT License。依照许可要求，Zara Zhang 的原始版权声明已完整保留在本仓库的 [LICENSE](LICENSE) 中。Readnote Atlas 是独立项目，与 Zara Zhang 或 YouTube Digest 不存在隶属、维护或官方背书关系。
+
+## youtube-transcript-plus
+
+Bundled public caption fallback, version 2.0.5. [Source](https://github.com/ericmmartin/youtube-transcript-plus)
+
+MIT License
+
+Copyright (c) 2020 Sylvestre Bouchot (original youtube-transcript project)
+Copyright (c) 2025 Eric Martin
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -32,6 +32,7 @@ let digestButtonReconcileTimer = null;
 let digestButtonResizeListenerAdded = false;
 let readnoteSubtitleRoot = null;
 let readnoteSubtitleSegments = [];
+let readnoteHasVideoAI = false;
 let readnoteSubtitleMode = "bilingual";
 let readnoteSubtitleVideo = null;
 let readnoteSubtitleTimeListener = null;
@@ -49,6 +50,7 @@ let readnoteBackgroundCaptionMediaSessionRegistered = false;
 let readnoteBackgroundCaptionAuto = true;
 let readnoteBackgroundCaptionAutoReady = false;
 let readnoteBackgroundCaptionOpening = false;
+let manualCaptionWindow = false;
 let readnoteDesktopCaptionOwner = false;
 let readnoteBackgroundCaptionGeneration = 0;
 const BACKGROUND_CAPTION_AUTO_KEY = "readnote_background_caption_auto_v1";
@@ -121,6 +123,7 @@ chrome.storage?.onChanged?.addListener((changes, areaName) => {
   const mode = modes?.[videoId]?.mode;
   if (!videoId || !ReadnoteTranscript.isDisplayMode(mode)) return;
   readnoteSubtitleMode = mode;
+  if (mode === "bilingual" && !readnoteSubtitleSegments.length) void refreshReadnoteSubtitleState();
   updateReadnoteSubtitleControls();
   renderReadnoteSubtitle();
 });
@@ -558,6 +561,7 @@ function injectReadnoteSubtitleOverlay(player) {
     #readnote-subtitle-root .rn-subtitle-resize { position:absolute; right:-9px; bottom:-9px; width:24px; height:24px; padding:0; border:0; background:transparent; cursor:nwse-resize; opacity:0; transition:opacity .16s ease; pointer-events:auto; touch-action:none; }
     #readnote-subtitle-root .rn-subtitle-copy:hover .rn-subtitle-resize, #readnote-subtitle-root .rn-subtitle-copy.is-dragging .rn-subtitle-resize { opacity:1; }
     #readnote-subtitle-root .rn-subtitle-resize::after { content:""; position:absolute; right:5px; bottom:5px; width:9px; height:9px; border-right:2px solid #fff; border-bottom:2px solid #fff; filter:drop-shadow(0 1px 2px rgba(0,0,0,.7)); }
+    #readnote-subtitle-root [data-float-captions][hidden], #readnote-subtitle-root[data-mode="off"] [data-float-captions] { display:none; }
     #readnote-subtitle-root[data-mode="off"] .rn-subtitle-copy { opacity:0; }
     #readnote-subtitle-root[data-mode="off"] .rn-subtitle-copy { pointer-events:none; }
     #readnote-subtitle-root[data-mode="off"] .rn-subtitle-controls { opacity:1; }
@@ -581,6 +585,7 @@ function injectReadnoteSubtitleOverlay(player) {
       <div class="rn-subtitle-settings">
         <button class="rn-subtitle-mode" type="button" data-mode="bilingual">On</button>
         <button class="rn-subtitle-mode" type="button" data-mode="off">Off</button>
+        <button type="button" class="rn-subtitle-mode" data-float-captions title="Open floating captions" hidden>Float</button>
         <span class="rn-subtitle-divider" aria-hidden="true"></span>
         <span class="rn-subtitle-size-label">Size</span>
         <button class="rn-subtitle-mode rn-subtitle-size" type="button" data-style-action="smaller" aria-label="Decrease caption size" title="Decrease size">−</button>
@@ -588,6 +593,12 @@ function injectReadnoteSubtitleOverlay(player) {
       </div>
     </div>
   `;
+  const floatButton = root.querySelector("[data-float-captions]");
+  floatButton.hidden = readnoteDesktopCaptionOwner || !window.documentPictureInPicture?.requestWindow;
+  floatButton.addEventListener("click", event => {
+    event.stopPropagation();
+    if (readnoteSubtitleMode === "bilingual") void openReadnoteBackgroundCaptions();
+  });
   root.querySelector("[data-controls-toggle]").addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -605,6 +616,7 @@ function injectReadnoteSubtitleOverlay(player) {
       updateReadnoteSubtitleControls();
       renderReadnoteSubtitle();
       await chrome.runtime.sendMessage({ action: "setOverlayMode", videoId, mode });
+      if (mode === "bilingual" && !readnoteSubtitleSegments.length) void refreshReadnoteSubtitleState();
       setReadnoteSubtitleControlsExpanded(false);
     });
   });
@@ -694,6 +706,8 @@ async function setupReadnoteBackgroundCaptionSync(video) {
   video.addEventListener("pause", syncReadnoteBackgroundCaption);
   video.addEventListener("ended", syncReadnoteBackgroundCaption);
   video.addEventListener("timeupdate", syncReadnoteBackgroundCaption);
+  video.addEventListener("ratechange", syncReadnoteBackgroundCaption);
+  video.addEventListener("durationchange", syncReadnoteBackgroundCaption);
   if (!readnoteBackgroundCaptionVisibilityListenerAdded) {
     document.addEventListener("readnote-desktop-connected", claimReadnoteDesktopCaptions);
     document.addEventListener("visibilitychange", syncReadnoteBackgroundCaption);
@@ -715,13 +729,23 @@ async function setupReadnoteBackgroundCaptionSync(video) {
 }
 
 function claimReadnoteDesktopCaptions() {
-  // A single surface owns captions for this page session. Keep the handoff
-  // through temporary bridge outages; a network timeout must not open a twin.
+  // Keep the handoff through temporary bridge outages.
+  const floatButton = readnoteSubtitleRoot?.querySelector("[data-float-captions]");
+  if (floatButton) floatButton.hidden = true;
   readnoteDesktopCaptionOwner = true;
   syncReadnoteBackgroundCaption();
   if (!readnoteBackgroundCaptionOpening) {
     document.documentElement.dataset.readnoteCaptionOwner = "desktop";
   }
+}
+
+function releaseReadnoteDesktopCaptions() {
+  if (!readnoteDesktopCaptionOwner) return;
+  readnoteDesktopCaptionOwner = false;
+  delete document.documentElement.dataset.readnoteCaptionOwner;
+  const floatButton = readnoteSubtitleRoot?.querySelector("[data-float-captions]");
+  if (floatButton) floatButton.hidden = !window.documentPictureInPicture?.requestWindow;
+  registerReadnoteBackgroundCaptionMediaSession();
 }
 
 function registerReadnoteBackgroundCaptionMediaSession() {
@@ -743,11 +767,38 @@ function registerReadnoteBackgroundCaptionMediaSession() {
   }
 }
 
+function captionClock(seconds) {
+  const value = Math.max(0, Math.floor(seconds || 0));
+  return Math.floor(value / 60) + ":" + String(value % 60).padStart(2, "0");
+}
+
 function renderReadnoteBackgroundCaptionWindow() {
   const captionWindow = readnoteBackgroundCaptionWindow;
   const video = readnoteBackgroundCaptionVideo;
   const surface = captionWindow?.document.querySelector(".rn-background-caption");
   if (!captionWindow || captionWindow.closed || !video || !surface) return;
+  const progress = surface.querySelector("[data-caption-seek]");
+  const speed = surface.querySelector("[data-caption-rate]");
+  const duration = Number.isFinite(video.duration) ? video.duration : 0;
+  progress.disabled = !duration;
+  progress.max = String(duration || 1);
+  if (!progress.dataset.scrubbing) progress.value = String(video.currentTime);
+  const clock = captionClock(progress.value) + " / " + (duration ? captionClock(duration) : "--:--");
+  progress.title = clock;
+  progress.setAttribute("aria-valuetext", clock);
+  surface.querySelector("output").textContent = clock;
+  const rate = String(video.playbackRate);
+  if (speed.value !== rate) {
+    speed.querySelector("[data-current]")?.remove();
+    if (![...speed.options].some(option => option.value === rate)) {
+      const option = speed.ownerDocument.createElement("option");
+      option.value = rate;
+      option.textContent = rate + "×";
+      option.dataset.current = "true";
+      speed.append(option);
+    }
+    speed.value = rate;
+  }
   const pauseButton = surface.querySelector("[data-caption-pause]");
   if (pauseButton) {
     pauseButton.innerHTML = video.paused
@@ -758,16 +809,17 @@ function renderReadnoteBackgroundCaptionWindow() {
   }
   const segment = ReadnoteTranscript.activeSegment(readnoteSubtitleSegments, video.currentTime);
   surface.querySelector(".rn-background-caption-en").textContent = segment?.text || "";
-  surface.querySelector(".rn-background-caption-zh").textContent = segment?.translation || segment?.partialTranslation || (segment ? "Generating Chinese…" : "");
+  surface.querySelector(".rn-background-caption-zh").textContent = segment?.translation || segment?.partialTranslation || (segment && readnoteHasVideoAI ? "Generating Chinese…" : "");
   fitReadnoteBackgroundCaptionText(surface);
 }
 
 function syncReadnoteBackgroundCaption() {
   if (readnoteBackgroundCaptionWindow && !readnoteBackgroundCaptionWindow.closed) {
     const video = readnoteBackgroundCaptionVideo;
-    if (readnoteDesktopCaptionOwner || (document.visibilityState === "visible" && document.hasFocus()) || !video || video.ended ||
+    if (document.visibilityState === "hidden") manualCaptionWindow = false;
+    if (readnoteDesktopCaptionOwner || (!manualCaptionWindow && document.visibilityState === "visible" && document.hasFocus()) || !video || video.ended ||
       readnoteSubtitleMode !== "bilingual" ||
-      !readnoteBackgroundCaptionAuto) {
+      (!manualCaptionWindow && !readnoteBackgroundCaptionAuto)) {
       readnoteBackgroundCaptionWindow.close();
       return;
     }
@@ -787,7 +839,10 @@ function injectReadnoteBackgroundCaptionWindow(captionWindow) {
     .rn-background-caption-line { display: block; max-width: 100%; overflow-wrap: anywhere; text-wrap: pretty; text-shadow: 0 2px 8px rgba(0,0,0,.78), 0 1px 2px rgba(0,0,0,.88); }
     .rn-background-caption-en { color: #fff; font-size: var(--rn-caption-size, 22px); line-height: 1.16; }
     .rn-background-caption-zh { margin-top: 3px; color: #fff7dc; font-size: calc(var(--rn-caption-size, 22px) * .94); line-height: 1.18; font-weight: 550; }
-    .rn-background-caption-controls { position: absolute; right: 8px; bottom: 7px; display: flex; gap: 5px; }
+    .rn-background-caption-controls { position: absolute; left: 8px; right: 8px; bottom: 6px; display: flex; align-items: center; gap: 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
+    .rn-background-caption-controls input { flex: 1; width: 0; min-width: 40px; margin: 0; accent-color: #b7dbff; cursor: pointer; }
+    .rn-background-caption-controls select { height: 22px; font: inherit; border-radius: 5px; color: inherit; background: #363a41; border: 1px solid #ffffff44; }
+    @media(max-width: 390px) { .rn-background-caption-controls output { display:none; } }
     .rn-background-caption-controls button { display: grid; place-items: center; width: 28px; height: 22px; padding: 0; border: 1px solid rgba(255,255,255,.22); border-radius: 6px; background: rgba(255,255,255,.14); color: rgba(255,255,255,.9); cursor: pointer; }
     .rn-background-caption-controls button svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     .rn-background-caption-controls button:hover { background: rgba(255,255,255,.24); }
@@ -797,7 +852,14 @@ function injectReadnoteBackgroundCaptionWindow(captionWindow) {
     <main class="rn-background-caption">
       <div class="rn-background-caption-copy"><div class="rn-background-caption-line rn-background-caption-en"></div><div class="rn-background-caption-line rn-background-caption-zh"></div></div>
       <div class="rn-background-caption-controls">
+        <button type="button" data-skip="-15" aria-label="Rewind 15 seconds" title="Rewind 15 seconds">−15</button>
         <button type="button" data-caption-pause aria-label="Pause video" title="Pause video"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5v9M11 3.5v9"></path></svg></button>
+        <button type="button" data-skip="15" aria-label="Forward 15 seconds" title="Forward 15 seconds">+15</button>
+        <input type="range" data-caption-seek min="0" step="0.1" aria-label="Video progress">
+        <output aria-live="off"></output>
+        <select data-caption-rate aria-label="Playback speed" title="Playback speed">
+          <option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option>
+        </select>
         <button type="button" data-caption-save aria-label="Save bookmark" title="Save bookmark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4.8A1.8 1.8 0 0 1 7.8 3h8.4A1.8 1.8 0 0 1 18 4.8V21l-6-3.8L6 21V4.8Z"></path></svg></button>
       </div>
     </main>`;
@@ -805,6 +867,33 @@ function injectReadnoteBackgroundCaptionWindow(captionWindow) {
   const resizeObserver = new captionWindow.ResizeObserver(() => fitReadnoteBackgroundCaptionText(surface));
   resizeObserver.observe(surface);
   captionWindow.addEventListener("pagehide", () => resizeObserver.disconnect(), { once: true });
+  const progress = surface.querySelector("[data-caption-seek]");
+  const seek = (time) => {
+    const video = readnoteBackgroundCaptionVideo;
+    if (video && Number.isFinite(video.duration) && Number.isFinite(time)) {
+      video.currentTime = Math.max(0, Math.min(time, video.duration));
+    }
+    delete progress.dataset.scrubbing;
+    renderReadnoteBackgroundCaptionWindow();
+  };
+  progress.addEventListener("input", () => {
+    progress.dataset.scrubbing = "true";
+    renderReadnoteBackgroundCaptionWindow();
+  });
+  progress.addEventListener("change", () => seek(progress.valueAsNumber));
+  for (const event of ["pointercancel", "blur"]) {
+    progress.addEventListener(event, () => {
+      delete progress.dataset.scrubbing;
+      renderReadnoteBackgroundCaptionWindow();
+    });
+  }
+  for (const button of surface.querySelectorAll("[data-skip]")) {
+    button.addEventListener("click", () => seek(readnoteBackgroundCaptionVideo?.currentTime + Number(button.dataset.skip)));
+  }
+  surface.querySelector("[data-caption-rate]").addEventListener("change", event => {
+    const rate = Number(event.target.value);
+    if (readnoteBackgroundCaptionVideo && rate > 0 && rate <= 16) readnoteBackgroundCaptionVideo.playbackRate = rate;
+  });
   surface.querySelector("[data-caption-pause]").addEventListener("click", () => {
     if (videoPausedForBackgroundCaption()) {
       readnoteBackgroundCaptionPausedByControl = false;
@@ -879,7 +968,7 @@ async function openReadnoteBackgroundCaptions(automatic = false) {
   readnoteBackgroundCaptionOpening = true;
   const generation = readnoteBackgroundCaptionGeneration;
   try {
-    const size = { width: 380, height: 120 };
+    const size = { width: 448, height: 150 };
     const captionWindow = await pictureInPicture.requestWindow(size);
     if (readnoteDesktopCaptionOwner || generation !== readnoteBackgroundCaptionGeneration || video !== readnoteBackgroundCaptionVideo ||
       (automatic && (!readnoteBackgroundCaptionAuto || video.paused || video.ended || readnoteSubtitleMode !== "bilingual" ||
@@ -888,6 +977,7 @@ async function openReadnoteBackgroundCaptions(automatic = false) {
       return;
     }
     readnoteBackgroundCaptionWindow = captionWindow;
+    manualCaptionWindow = !automatic;
     readnoteBackgroundCaptionPausedByControl = false;
     captionWindow.addEventListener("pagehide", () => {
       if (readnoteBackgroundCaptionWindow === captionWindow) readnoteBackgroundCaptionWindow = null;
@@ -977,7 +1067,9 @@ async function refreshReadnoteSubtitleState() {
   if (!videoId || !readnoteSubtitleRoot) return;
   try {
     const result = await chrome.runtime.sendMessage({ action: "getOverlayState", videoId });
+    if (currentReadnoteVideoId() !== videoId || !readnoteSubtitleRoot) return;
     if (result?.mode) readnoteSubtitleMode = result.mode;
+    readnoteHasVideoAI = Boolean(result?.hasAiKey);
     if (result?.success && Array.isArray(result.segments)) {
       readnoteSubtitleSegments = result.segments;
       const current = ReadnoteTranscript.activeSegment(
@@ -1004,7 +1096,7 @@ async function refreshReadnoteSubtitleState() {
 }
 
 function requestReadnoteActiveTranslation(startIndex) {
-  if (readnoteSubtitleMode !== "bilingual" || readnoteSubtitleTranslationError) return;
+  if (readnoteSubtitleMode !== "bilingual" || !readnoteHasVideoAI || readnoteSubtitleTranslationError) return;
   const segment = readnoteSubtitleSegments[startIndex];
   if (!segment?.id || segment.translation || readnoteSubtitleUrgentRequests.has(segment.id)) return;
   readnoteSubtitleUrgentRequests.add(segment.id);
@@ -1021,7 +1113,7 @@ function scheduleReadnoteSubtitlePrefetch(
   startIndex,
   delay = SUBTITLE_PREFETCH_DELAY_MS,
 ) {
-  if (readnoteSubtitleMode !== "bilingual") return;
+  if (readnoteSubtitleMode !== "bilingual" || !readnoteHasVideoAI) return;
   clearTimeout(readnoteSubtitlePrefetchTimer);
   const generation = readnoteSubtitleTranslationGeneration;
   readnoteSubtitlePrefetchTimer = setTimeout(() => {
@@ -1198,7 +1290,7 @@ function renderReadnoteSubtitle(forcePriorityRefresh = false) {
     segment.translation ||
       segment.partialTranslation ||
       readnoteSubtitleTranslationError ||
-      "Generating Chinese…",
+      (readnoteHasVideoAI ? "Generating Chinese…" : ""),
   );
   chinese.classList.toggle("is-pending", !segment.translation);
   if (activeChanged || forcePriorityRefresh) {
@@ -1221,6 +1313,8 @@ function cleanupReadnoteSubtitles() {
     readnoteBackgroundCaptionVideo.removeEventListener("pause", syncReadnoteBackgroundCaption);
     readnoteBackgroundCaptionVideo.removeEventListener("ended", syncReadnoteBackgroundCaption);
     readnoteBackgroundCaptionVideo.removeEventListener("timeupdate", syncReadnoteBackgroundCaption);
+    readnoteBackgroundCaptionVideo.removeEventListener("ratechange", syncReadnoteBackgroundCaption);
+    readnoteBackgroundCaptionVideo.removeEventListener("durationchange", syncReadnoteBackgroundCaption);
     readnoteBackgroundCaptionVideo = null;
   }
   if (readnoteBackgroundCaptionVisibilityListenerAdded) {
@@ -1257,6 +1351,7 @@ function cleanupReadnoteSubtitles() {
   document.getElementById("readnote-subtitle-style")?.remove();
   readnoteSubtitleRoot = null;
   readnoteSubtitleSegments = [];
+  readnoteHasVideoAI = false;
   readnoteSubtitleVideo = null;
   readnoteSubtitleTimeListener = null;
   readnoteSubtitleSeekListener = null;

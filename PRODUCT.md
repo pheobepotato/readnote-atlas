@@ -31,14 +31,14 @@ The loop is identical for text and video. A video timestamp plays the same role 
   - Transcript: complete, searchable, bilingual, playback-aware semantic paragraphs.
   - Library: videos with at least ten minutes of cumulative foreground playback.
 - **Settings**
-  - Transcript provider: Supadata.
+  - Read captions from the cache or YouTube. Allow local subtitle import and opt-in Supadata fallback.
   - Switchable video AI profiles: DeepSeek, OpenAI, Google Gemini, OpenRouter, or a custom OpenAI-compatible endpoint.
   - Personal knowledge base: local companion, Obsidian path, optional Notion page.
   - Local data controls and privacy explanation.
 
 ## Desktop listening model
 
-Cross-app captions use an optional macOS native helper on loopback port 8792, paired to Readnote Atlas. Keep the helper running while listening outside YouTube.
+Chrome offers **Captions → Float** with speed and timeline controls when Document Picture-in-Picture is available and the helper is disconnected. Native cross-app captions use an optional macOS native helper on loopback port 8792, paired to Readnote Atlas. Keep the helper running while listening outside YouTube.
 
 | User action / state | Expected native caption behavior |
 | --- | --- |
@@ -48,18 +48,18 @@ Cross-app captions use an optional macOS native helper on loopback port 8792, pa
 | Return to the source YouTube page | Hide the window |
 | Close the floating window | Suppress it until the user returns to the source page |
 | Resize the window | Reflow and auto-fit both languages; retain left alignment and half-line spacing |
-| Hover the window | Reveal proportional ±15-second seek, play/pause, bookmark, and close controls |
+| Hover the window | Reveal playback speed, a timeline, ±15-second seek, play/pause, bookmark, and close controls |
 
-The surface uses neutral graphite translucency, white English, pale-yellow Chinese, and subtle hover dimming. Native ownership suppresses browser PiP to avoid duplicate boxes. After quitting the helper, refresh YouTube to restore the browser-only fallback.
+The surface uses neutral graphite translucency, white English, pale-yellow Chinese, and subtle hover dimming. Native ownership suppresses browser PiP to avoid duplicate boxes. After 12 seconds of disconnection, the browser fallback becomes available again.
 
 ## Setup and current boundaries
 
 - Local annotations and saved video notes do not require a knowledge-sync destination.
-- YouTube AI features require Supadata plus a configured video AI provider; automatic loading and pretranslation can incur provider usage.
+- YouTube captions need no key. Automatic translation and Overview can incur charges with a configured video AI provider.
 - Article translation and Obsidian/Notion sync use the separate optional knowledge companion on port 8791.
 - Native desktop captions require macOS, Node.js, Apple Command Line Tools, and a running paired helper. This distribution does not provide native auto-start or a Windows/Linux desktop helper.
 - Translation scheduling minimizes waits, but network/provider latency and uncached seeks are not guaranteed to be instantaneous.
-- Watched Library counts foreground playback, not background listening. Shorts, live streams, private videos, and videos without native captions remain outside this release.
+- Watched Library counts foreground playback, not background listening. Shorts, live streams and private videos are unsupported. When retrieval fails, the side panel accepts SRT and WebVTT files.
 
 ## v0.3 acceptance criteria
 
