@@ -50,6 +50,8 @@ https://github.com/pheobepotato/readnote-atlas
 - 字幕框可以拖动和缩放，文字会随着空间自然重排；
 - 侧边栏按 **Overview → Notes → Transcript → Library** 展开，查找路径很清楚。
 
+无需打开 YouTube 自带的 CC。原文按 YouTube 提供的逐词时间显示，没有逐词时间时按字幕条切换。中文跟随每条字幕，侧栏仍按段落阅读。
+
 ### 留下笔记
 
 我可以在精彩时刻点击小书签，选中 transcript 段落，或者直接写下自己的想法。每条笔记都会保留时间戳和来源，以后可以回到准确上下文。笔记先保存在本地，也可以同步到 Obsidian 或 Notion。
@@ -98,7 +100,7 @@ npm run build              # 构建文章阅读层
 npm test                   # 运行产品与单元测试
 npm run typecheck          # 检查 TypeScript
 npm run check              # 构建、类型检查、测试并审计发布文件
-npm run package            # 生成 dist/readnote-atlas-v0.4.0.zip
+npm run package            # 生成 dist/readnote-atlas-v0.4.1.zip
 npm run companion          # 启动文章翻译和知识库同步
 npm run desktop:captions   # 启动可选的 macOS 字幕助手
 ```

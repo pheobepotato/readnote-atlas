@@ -66,3 +66,19 @@ test("open transcript is reused unless its search would omit rows", async () => 
   assert.equal(await h.read(), null);
   assert.equal(h.requests.length, 0);
 });
+
+test("automatic captions keep word offsets even when the YouTube transcript panel is open", async () => {
+  const h = player([track("en", "asr")]);
+  h.context.document.querySelector = () => ({
+    querySelector: () => null,
+    querySelectorAll: () => [{
+      querySelector: selector => ({ textContent: selector.includes("imestamp") ? "0:01" : "First line" }),
+    }],
+  });
+  h.context.fetch = async () => ({ ok: true, json: async () => ({ events: [
+    { tStartMs: 1250, dDurationMs: 865, segs: [{ utf8: "First" }, { utf8: " line", tOffsetMs: 320 }] },
+  ] }) });
+  const result = await h.read();
+  assert.equal(result.content[0].offset, 1250);
+  assert.equal(result.content[0].parts[1].tOffsetMs, 320);
+});

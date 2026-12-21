@@ -1040,3 +1040,67 @@ test("Whisper SRT and WebVTT imports preserve sub-second timing and work offline
     assert.deepEqual(calls, []);
   }
 });
+
+test("YouTube overlay decodes speaker markers and apostrophes before translation", async () => {
+  const { bg, videoId } = captionHarness({ youtube: { content: [
+    { text: "&gt;&gt; Oh, gosh. That&#39;s a good first thing to talk about.", offset: 0, duration: 2000 },
+  ] } });
+  const state = await bg.handleGetOverlayState(videoId, 7);
+  assert.equal(state.segments[0].text, "Oh, gosh. That's a good first thing to talk about.");
+});
+
+test("YouTube overlay follows each CC timestamp even mid-sentence", async () => {
+  const { bg, videoId } = captionHarness({ youtube: { content: [
+    { text: "Oh, gosh. That's", offset: 1000, duration: 1250 },
+    { text: "a good first thing", offset: 2250, duration: 1200 },
+  ] } });
+  const state = await bg.handleGetOverlayState(videoId, 7);
+  assert.deepEqual(Array.from(state.segments, s => s.start), [1, 2.25]);
+});
+
+test("YouTube overlay reveals timed words on the media clock and clears at cue end", async () => {
+  const { bg, videoId } = captionHarness({ youtube: { content: [
+    { offset: 6739, duration: 3601, text: ">> Oh, gosh. That's", parts: [
+      { utf8: ">> Oh," }, { utf8: " gosh.", tOffsetMs: 201 }, { utf8: " That's", tOffsetMs: 521 },
+    ] },
+    { offset: 8220, duration: 1100, text: "next" },
+  ] } });
+  const { segments } = await bg.handleGetOverlayState(videoId, 7);
+  const tr = require("../transcript.js");
+  const at = t => tr.playbackFrame(segments, t).text;
+  assert.equal(at(6.738), "");
+  assert.equal(at(6.739), "Oh,");
+  assert.equal(at(6.940), "Oh, gosh.");
+  assert.equal(at(7.26), "Oh, gosh. That's");
+  assert.equal(at(8.22), "next");
+  assert.equal(at(9.32), "");
+  assert.equal(at(6.8), "Oh,");
+});
+
+test("old free captions upgrade timing once without losing notes or calling paid services", async () => {
+  const { bg, videoId, calls } = captionHarness({ enabled: true });
+  const key = "digest_" + videoId;
+  bg.__storage[key] = { transcript: [{ text: "&amp;gt;&amp;gt; That&amp;#39;s it", start: 1, duration: 2 }],
+    transcriptSource: "youtube", timestamp: Date.now(), analysis: { overviewZh: "已存" } };
+  const { segments } = await bg.handleGetOverlayState(videoId, 7);
+  assert.equal(segments[0].text, "That's it");
+  assert.equal((await bg.handleFetchTranscript(videoId, 7)).transcriptText, "That's it");
+  assert.equal(bg.__storage[key].analysis.overviewZh, "已存");
+  assert.deepEqual(calls, ["ISOLATED"]);
+});
+
+test("overlay translation cache uses the full clean cue while English grows word by word", async () => {
+  const { bg, videoId, calls } = captionHarness({ player: { content: [
+    { offset: 1200, duration: 2000, text: "&gt;&gt; That&#39;s good" },
+    { offset: 3200, duration: 800, text: "news." },
+  ] } });
+  const tr = require("../transcript.js");
+  const { segments } = await bg.handleGetOverlayState(videoId, 7);
+  const key = tr.translationKey(videoId, segments[0]);
+  await bg.mergeOverlayTranslationsIntoCache(videoId, { [key]: "&gt;&gt; 好" });
+  const state = await bg.handleGetOverlayState(videoId, 7);
+  assert.equal(state.segments[0].translation, "好");
+  const result = await bg.handleTranslateOverlayBatch(videoId, [segments[0].id]);
+  assert.equal(result.translations[0].translation, "好");
+  assert.deepEqual(calls, ["MAIN"]);
+});

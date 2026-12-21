@@ -95,19 +95,81 @@ var ReadnoteTranscript = (() => {
     return Array.isArray(report) ? { segments: [], diagnostics: [] } : report;
   }
 
-  function activeSegment(segments, seconds, maxTailSeconds = 12) {
-    if (!Array.isArray(segments) || !segments.length) return null;
-    const current = Math.max(0, Number(seconds) || 0);
-    let match = null;
-    for (let index = 0; index < segments.length; index += 1) {
-      const segment = segments[index];
-      const nextStart = Number(segments[index + 1]?.start);
-      const end = Number.isFinite(nextStart)
-        ? nextStart
-        : Number(segment.start) + maxTailSeconds;
-      if (current >= Number(segment.start) && current < end) match = segment;
+  // YouTube XML can escape the same entity twice. Decode as text only.
+  const entities = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+  function cleanCaption(value) {
+    let text = String(value || "");
+    for (let pass = 0; pass < 2 && text.includes("&"); pass++) {
+      text = text.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[\da-f]{1,6});/gi, (raw, key) => {
+        if (key[0] !== "#") return entities[key.toLowerCase()];
+        const n = Number(key.slice(1).replace(/^x/i, "0x"));
+        return n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : raw;
+      });
     }
-    return match;
+    return text.replace(/(^|\s)>>\s*/g, "$1").replace(/\s+/g, " ").trim();
+  }
+
+  // Keep only offsets and character boundaries. The full cue remains the unit
+  // of translation, regardless of how often the displayed words change.
+  function wordTimings(parts, text) {
+    if (!Array.isArray(parts) || parts.length > 256) return null;
+    let raw = "";
+    const words = [];
+    for (const part of parts) {
+      raw += part.utf8 || "";
+      const offset = part.tOffsetMs ?? 0;
+      if (!Number.isFinite(offset) || offset < 0 || offset < words.at(-2)) return null;
+      const end = cleanCaption(raw).length;
+      if (offset === words.at(-2)) words[words.length - 1] = end;
+      else words.push(offset, end);
+    }
+    return words.length >= 4 && cleanCaption(raw) === text ? words : null;
+  }
+
+  function playbackSegments(entries) {
+    return entries.map((entry, index) => ({
+      id: `segment-${index}-${Math.round(entry.start * 1000)}`,
+      start: entry.start, duration: entry.duration,
+      text: cleanCaption(entry.text), words: entry.words,
+    })).filter(segment => segment.text).sort((a, b) => a.start - b.start);
+  }
+
+  // Seek using the media clock. The next cue replaces the previous one even
+  // when rolling ASR rows overlap. A real gap must clear the last line.
+  function playbackFrame(segments, seconds, maxTailSeconds = 12) {
+    const now = Math.max(0, Number(seconds) || 0);
+    let left = 0;
+    let right = segments.length;
+    while (left < right) {
+      const mid = (left + right) >>> 1;
+      if (segments[mid].start <= now) left = mid + 1;
+      else right = mid;
+    }
+    const segment = segments[left - 1];
+    const next = segments[left]?.start ?? Infinity;
+    const end = segment?.duration > 0
+      ? Math.round((Number(segment.start) + Number(segment.duration)) * 1000) / 1000
+      : Number.isFinite(next) ? next : Number(segment?.start) + maxTailSeconds;
+    if (!segment || now >= end) return { segment: null, text: "", next };
+    let change = Math.min(next, end);
+    let text = segment.text;
+    if (segment.words?.length) {
+      let length = 0;
+      for (let i = 0; i < segment.words.length; i += 2) {
+        const at = (Math.round(segment.start * 1000) + segment.words[i]) / 1000;
+        if (at > now) {
+          change = Math.min(change, at);
+          break;
+        }
+        length = segment.words[i + 1];
+      }
+      text = text.slice(0, length);
+    }
+    return { segment, text, next: change };
+  }
+
+  function activeSegment(segments, seconds, maxTailSeconds = 12) {
+    return Array.isArray(segments) ? playbackFrame(segments, seconds, maxTailSeconds).segment : null;
   }
 
   function wrapSubtitle(text) {
@@ -215,6 +277,10 @@ var ReadnoteTranscript = (() => {
     isDisplayMode,
     saveDisplayMode,
     normalizeText,
+    cleanCaption,
+    wordTimings,
+    playbackSegments,
+    playbackFrame,
     groupEntries,
     inspectGrouping,
     activeSegment,

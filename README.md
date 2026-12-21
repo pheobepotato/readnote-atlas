@@ -50,6 +50,8 @@ The video workflow is designed around the moment I am watching:
 - the subtitle box can be dragged and resized, with text reflowing to fit;
 - **Overview → Notes → Transcript → Library** keeps the side panel easy to scan.
 
+The original line follows YouTube’s word timestamps when available. Otherwise it changes at each cue. Chinese follows each cue, while the side panel groups the transcript into paragraphs. You can leave YouTube CC off.
+
 ### Keep
 
 I can click the small bookmark at a strong moment, select a transcript paragraph, or write my own thought. The note keeps its timestamp and source, so I can return to the exact context later. Notes are saved locally first and can be sent to Obsidian or Notion.
@@ -98,7 +100,7 @@ npm run build              # build the article reader
 npm test                   # run product and unit tests
 npm run typecheck          # check TypeScript
 npm run check              # build, typecheck, test, and audit the release set
-npm run package            # create dist/readnote-atlas-v0.4.0.zip
+npm run package            # create dist/readnote-atlas-v0.4.1.zip
 npm run companion          # start article translation and knowledge sync
 npm run desktop:captions   # start the optional macOS caption helper
 ```
