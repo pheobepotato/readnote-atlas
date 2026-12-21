@@ -441,14 +441,51 @@
 	YoutubeTranscript.listLanguages;
 	//#endregion
 	//#region src/captions/index.js
-	async function readPlayerCaptions(videoId) {
+	async function readPlayerCaptions(videoId, publicTrack) {
 		const current = () => ["https://www.youtube.com", "https://youtube.com"].includes(location.origin) && location.pathname === "/watch" && new URL(location.href).searchParams.get("v") === videoId;
 		if (!current()) return null;
-		const info = document.getElementById("movie_player")?.getPlayerResponse?.();
-		if (info?.videoDetails?.videoId !== videoId || info.videoDetails.isLive) return null;
-		const tracks = info.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
-		const english = tracks.filter((track) => /^en(-|$)/i.test(track.languageCode));
-		const track = english.find((track) => track.kind !== "asr") || english[0] || tracks[0];
+		let track = publicTrack;
+		if (!track) {
+			const info = document.getElementById("movie_player")?.getPlayerResponse?.();
+			if (info?.videoDetails?.videoId !== videoId || info.videoDetails.isLive) return null;
+			const tracks = info.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
+			const english = tracks.filter((track) => /^en(-|$)/i.test(track.languageCode));
+			track = english.find((track) => track.kind !== "asr") || english[0] || tracks[0];
+		}
+		async function timedCaptions() {
+			if (!track?.baseUrl) return null;
+			const url = new URL(track.baseUrl);
+			if (url.origin !== "https://www.youtube.com" || url.pathname !== "/api/timedtext" || url.searchParams.get("v") !== videoId) return null;
+			url.searchParams.set("fmt", "json3");
+			try {
+				const response = await fetch(url, {
+					signal: publicTrack?.signal || AbortSignal.timeout(5e3),
+					credentials: publicTrack ? "omit" : "same-origin",
+					redirect: "error"
+				});
+				if (!response.ok) return null;
+				const { events } = await response.json();
+				const content = [];
+				for (const event of events || []) {
+					const text = event.segs?.map((part) => part.utf8).join("").replace(/\s+/g, " ").trim();
+					if (!text || !Number.isFinite(event.tStartMs)) continue;
+					const cue = {
+						text,
+						offset: event.tStartMs,
+						duration: event.dDurationMs || 0
+					};
+					if (event.segs.some((part) => part.tOffsetMs > 0)) cue.parts = event.segs;
+					content.push(cue);
+				}
+				if (content.length && current()) return {
+					content,
+					lang: track.languageCode
+				};
+			} catch {}
+			return null;
+		}
+		const timed = await timedCaptions();
+		if (timed || publicTrack || !current()) return timed;
 		const panel = document.querySelector("ytd-engagement-panel-section-list-renderer[visibility=\"ENGAGEMENT_PANEL_VISIBILITY_EXPANDED\"]");
 		if (panel && !panel.querySelector("input")?.value) {
 			const rows = panel.querySelectorAll("transcript-segment-view-model, ytd-transcript-segment-renderer");
@@ -471,32 +508,6 @@
 				lang: panel.querySelector("[lang]")?.lang || null
 			};
 		}
-		if (!track?.baseUrl) return null;
-		const url = new URL(track.baseUrl);
-		if (url.origin !== "https://www.youtube.com" || url.pathname !== "/api/timedtext" || url.searchParams.get("v") !== videoId) return null;
-		url.searchParams.set("fmt", "json3");
-		try {
-			const response = await fetch(url, {
-				signal: AbortSignal.timeout(5e3),
-				redirect: "error"
-			});
-			if (!response.ok) return null;
-			const { events } = await response.json();
-			const content = [];
-			for (const event of events || []) {
-				const text = event.segs?.map((part) => part.utf8).join("").replace(/\s+/g, " ").trim();
-				if (!text || !Number.isFinite(event.tStartMs)) continue;
-				content.push({
-					text,
-					offset: event.tStartMs,
-					duration: event.dDurationMs || 0
-				});
-			}
-			if (content.length && current()) return {
-				content,
-				lang: track.languageCode
-			};
-		} catch {}
 		return null;
 	}
 	async function readPublicCaptions(videoId) {
@@ -518,12 +529,30 @@
 				redirect: "error"
 			});
 		}
-		const segments = await fetchTranscript(videoId, {
-			signal,
-			videoFetch: request,
-			playerFetch: request,
-			transcriptFetch: request
-		});
+		const timedTrackReady = /* @__PURE__ */ new Error("Timed track available");
+		let timedTrack;
+		async function transcriptFetch(params) {
+			const url = new URL(params.url);
+			timedTrack = await readPlayerCaptions(videoId, {
+				baseUrl: url.href,
+				languageCode: url.searchParams.get("lang"),
+				signal
+			});
+			if (timedTrack) throw timedTrackReady;
+			return request(params);
+		}
+		let segments;
+		try {
+			segments = await fetchTranscript(videoId, {
+				signal,
+				videoFetch: request,
+				playerFetch: request,
+				transcriptFetch
+			});
+		} catch (error) {
+			if (error === timedTrackReady) return timedTrack;
+			throw error;
+		}
 		if (new URL(location.href).searchParams.get("v") !== videoId) return null;
 		return {
 			lang: segments[0]?.lang,

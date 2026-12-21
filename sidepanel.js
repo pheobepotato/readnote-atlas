@@ -545,7 +545,7 @@ async function startDigest(videoId, videoUrl) {
     // Restore semantic-segment translations from persistent storage.
     if (cached.paragraphCache) {
       for (const [key, value] of Object.entries(cached.paragraphCache)) {
-        transcriptParagraphCache.set(key, value);
+        transcriptParagraphCache.set(key, ReadnoteTranscript.cleanCaption(value));
       }
     }
     if (cached.interfaceCache) {
@@ -1888,8 +1888,8 @@ async function loadFromCache(videoId) {
   if (!videoId) return null;
 
   try {
-    const result = await chrome.storage.local.get(`digest_${videoId}`);
-    const cached = result[`digest_${videoId}`];
+    const key = `digest_${videoId}`;
+    let cached = (await chrome.storage.local.get(key))[key];
 
     if (!cached?.transcript?.length) return null;
 
@@ -1900,6 +1900,11 @@ async function loadFromCache(videoId) {
       return null;
     }
 
+    // Share the worker's timing upgrade before restoring or re-saving an old transcript.
+    if (!cached.captionTimingVersion && ["player", "youtube"].includes(cached.transcriptSource) && youtubeTabId) {
+      await chrome.runtime.sendMessage({ action: "fetchTranscript", videoId, tabId: youtubeTabId });
+      cached = (await chrome.storage.local.get(key))[key] || cached;
+    }
     return cached;
   } catch (error) {
     debugLog("Cache load unavailable:", error);

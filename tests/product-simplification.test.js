@@ -112,7 +112,7 @@ test("player subtitles prefetch a batch and expose clear, minimal controls", () 
   assert.match(content, /\.rn-subtitle-resize \{[^}]*width:24px/);
   assert.match(content, /startLeftPercent/);
   assert.match(content, /pointerPercent - interaction\.startLeftPercent/);
-  assert.match(content, /readnoteSubtitleUrgentRequests\.has\(segment\.id\)/);
+  assert.match(content, /readnoteSubtitleTranslationRequests\.has\(segment\.id\)/);
   assert.match(content, /\.rn-subtitle-zh \{[^}]*#fff7dc/);
   assert.match(content, /background:rgba\(7,7,8,\.64\)/);
   assert.match(content, /if \(!result\?\.success\) throw new Error/);

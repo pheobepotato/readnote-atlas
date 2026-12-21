@@ -164,7 +164,7 @@ test('a fresh extension without a native helper can change speed and scrub in fl
     const h = harness();
     h.document.visibilityState = 'hidden';
     Object.assign(h.video, { duration: 120, playbackRate: 1 });
-    Object.assign(h.context, { captionWindow: window, ReadnoteTranscript: { activeSegment: () => null } });
+    Object.assign(h.context, { captionWindow: window, ReadnoteTranscript: require("../transcript.js") });
     await h.setup();
     vm.runInContext(source.slice(source.indexOf('function captionClock'), source.indexOf('function setupReadnoteSubtitleTransform')), h.context);
     vm.runInContext('readnoteBackgroundCaptionWindow = captionWindow; injectReadnoteBackgroundCaptionWindow(captionWindow);renderReadnoteBackgroundCaptionWindow()', h.context);

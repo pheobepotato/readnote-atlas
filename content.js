@@ -36,6 +36,8 @@ let readnoteHasVideoAI = false;
 let readnoteSubtitleMode = "bilingual";
 let readnoteSubtitleVideo = null;
 let readnoteSubtitleTimeListener = null;
+let readnoteWordTimer = null;
+const subtitleClockEvents = ["timeupdate", "playing", "pause", "ratechange", "seeked", "ended"];
 let readnoteSubtitleSeekListener = null;
 let readnoteSubtitleRefreshTimer = null;
 let readnoteSubtitleRetryTimer = null;
@@ -55,7 +57,6 @@ let readnoteDesktopCaptionOwner = false;
 let readnoteBackgroundCaptionGeneration = 0;
 const BACKGROUND_CAPTION_AUTO_KEY = "readnote_background_caption_auto_v1";
 const readnoteSubtitleTranslationRequests = new Set();
-const readnoteSubtitleUrgentRequests = new Set();
 const readnoteSubtitlePrefetchInflight = new Map();
 const SUBTITLE_PREFETCH_BATCH_SIZE = 6;
 const SUBTITLE_PREFETCH_WINDOW = 96;
@@ -246,7 +247,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       (item) => item.id === message.segmentId,
     );
     if (segment && !segment.translation && typeof message.translation === "string") {
-      segment.partialTranslation = message.translation.trim();
+      segment.partialTranslation = ReadnoteTranscript.cleanCaption(message.translation);
       if (segment.id === readnoteSubtitleActiveId) renderReadnoteSubtitle();
     }
     sendResponse({ success: true });
@@ -519,7 +520,7 @@ function setupReadnoteSubtitles() {
       readnoteSubtitlePrefetchTimer = null;
       renderReadnoteSubtitle(true);
     };
-    video.addEventListener("timeupdate", readnoteSubtitleTimeListener);
+    for (const name of subtitleClockEvents) video.addEventListener(name, readnoteSubtitleTimeListener);
     video.addEventListener("seeking", readnoteSubtitleSeekListener);
     setupReadnoteBackgroundCaptionSync(video);
     void refreshReadnoteSubtitleState();
@@ -542,6 +543,7 @@ function injectReadnoteSubtitleOverlay(player) {
     #readnote-subtitle-root .rn-subtitle-copy:hover { border-color:rgba(255,255,255,.32); }
     #readnote-subtitle-root .rn-subtitle-copy.is-dragging { cursor:grabbing; }
     #readnote-subtitle-root .rn-subtitle-line { width:100%; max-width:100%; padding:0; background:transparent; color:#fff; font-size:clamp(16px,1.45vw,24px); line-height:1.32; letter-spacing:.005em; text-align:center; white-space:normal; overflow-wrap:break-word; text-wrap:balance; text-shadow:0 2px 4px rgba(0,0,0,.82); pointer-events:none; }
+    #readnote-subtitle-root .rn-subtitle-copy:has(.rn-subtitle-original:empty):has(.rn-subtitle-zh:empty) { visibility:hidden; }
     #readnote-subtitle-root .rn-subtitle-line:empty { display:none; }
     #readnote-subtitle-root .rn-subtitle-zh { color:#fff7dc; font-size:clamp(15px,1.38vw,23px); font-weight:550; }
     #readnote-subtitle-root .rn-subtitle-zh.is-pending { color:rgba(255,247,220,.68); }
@@ -807,8 +809,8 @@ function renderReadnoteBackgroundCaptionWindow() {
     pauseButton.setAttribute("aria-label", video.paused ? "Play video" : "Pause video");
     pauseButton.title = video.paused ? "Play video" : "Pause video";
   }
-  const segment = ReadnoteTranscript.activeSegment(readnoteSubtitleSegments, video.currentTime);
-  surface.querySelector(".rn-background-caption-en").textContent = segment?.text || "";
+  const { segment, text } = ReadnoteTranscript.playbackFrame(readnoteSubtitleSegments, video.currentTime);
+  surface.querySelector(".rn-background-caption-en").textContent = text;
   surface.querySelector(".rn-background-caption-zh").textContent = segment?.translation || segment?.partialTranslation || (segment && readnoteHasVideoAI ? "Generating Chinese…" : "");
   fitReadnoteBackgroundCaptionText(surface);
 }
@@ -1076,7 +1078,9 @@ async function refreshReadnoteSubtitleState() {
         readnoteSubtitleSegments,
         readnoteSubtitleVideo?.currentTime || 0,
       );
-      const currentIndex = readnoteSubtitleSegments.findIndex((item) => item.id === current?.id);
+      const currentIndex = current
+        ? readnoteSubtitleSegments.indexOf(current)
+        : readnoteSubtitleSegments.findIndex(item => item.start >= (readnoteSubtitleVideo?.currentTime || 0));
       if (readnoteSubtitleMode === "bilingual" && currentIndex >= 0) {
         requestReadnoteActiveTranslation(currentIndex);
         scheduleReadnoteSubtitlePrefetch(currentIndex, 0);
@@ -1098,8 +1102,7 @@ async function refreshReadnoteSubtitleState() {
 function requestReadnoteActiveTranslation(startIndex) {
   if (readnoteSubtitleMode !== "bilingual" || !readnoteHasVideoAI || readnoteSubtitleTranslationError) return;
   const segment = readnoteSubtitleSegments[startIndex];
-  if (!segment?.id || segment.translation || readnoteSubtitleUrgentRequests.has(segment.id)) return;
-  readnoteSubtitleUrgentRequests.add(segment.id);
+  if (!segment?.id || segment.translation || readnoteSubtitleTranslationRequests.has(segment.id)) return;
   readnoteSubtitleTranslationRequests.add(segment.id);
   void requestReadnoteSubtitleBatch(
     [segment],
@@ -1167,10 +1170,17 @@ async function requestReadnoteSubtitleBatch(candidates, lane, generation, startI
       const translated = new Map(
         result.translations.map((item) => [item.segmentId, item.translation]),
       );
+      // A panel refresh may have replaced the objects while this batch was pending.
+      if (currentReadnoteVideoId() !== videoId) return;
       candidates.forEach((segment) => {
         if (translated.get(segment.id)) {
           segment.translation = translated.get(segment.id);
           segment.partialTranslation = "";
+          const live = readnoteSubtitleSegments.find(item => item.id === segment.id);
+          if (live && live !== segment && live.text === segment.text) {
+            live.translation = segment.translation;
+            live.partialTranslation = "";
+          }
         }
       });
       const missing = candidates.filter((segment) => !segment.translation);
@@ -1198,9 +1208,7 @@ async function requestReadnoteSubtitleBatch(candidates, lane, generation, startI
       retryReadnoteSubtitlePrefetch(candidates, startIndex, generation);
     }
   } finally {
-    if (lane === "urgent") {
-      candidates.forEach((segment) => readnoteSubtitleUrgentRequests.delete(segment.id));
-    } else {
+    if (lane !== "urgent") {
       const remaining = Math.max(
         0,
         (readnoteSubtitlePrefetchInflight.get(generation) || 1) - 1,
@@ -1259,6 +1267,7 @@ function subtitleTranslationErrorMessage(error) {
 }
 
 function renderReadnoteSubtitle(forcePriorityRefresh = false) {
+  clearTimeout(readnoteWordTimer);
   if (!readnoteSubtitleRoot || !readnoteSubtitleVideo) return;
   const original = readnoteSubtitleRoot.querySelector(".rn-subtitle-original");
   const chinese = readnoteSubtitleRoot.querySelector(".rn-subtitle-zh");
@@ -1270,11 +1279,16 @@ function renderReadnoteSubtitle(forcePriorityRefresh = false) {
     return;
   }
 
-  const segment = ReadnoteTranscript.activeSegment(
-    readnoteSubtitleSegments,
-    readnoteSubtitleVideo.currentTime,
-  );
-  if (!segment) {
+  const video = readnoteSubtitleVideo;
+  const { segment, text, next } = ReadnoteTranscript.playbackFrame(readnoteSubtitleSegments, video.currentTime);
+  // timeupdate alone skips short words, especially at 2×. Wake at the next
+  // boundary and read the media clock again to handle buffering and seeks.
+  if (!video.paused && !video.ended && !video.seeking && video.readyState >= 3 &&
+      video.playbackRate > 0 && Number.isFinite(next)) {
+    const delay = (next - video.currentTime) * 1000 / video.playbackRate;
+    readnoteWordTimer = setTimeout(() => renderReadnoteSubtitle(), Math.max(10, Math.ceil(delay)));
+  }
+  if (!segment || video.ended) {
     readnoteSubtitleActiveId = "";
     original.textContent = "";
     chinese.textContent = "";
@@ -1284,7 +1298,7 @@ function renderReadnoteSubtitle(forcePriorityRefresh = false) {
 
   const activeChanged = readnoteSubtitleActiveId !== segment.id;
   readnoteSubtitleActiveId = segment.id;
-  original.textContent = ReadnoteTranscript.wrapSubtitle(segment.text);
+  original.textContent = ReadnoteTranscript.wrapSubtitle(text);
   chinese.hidden = false;
   chinese.textContent = ReadnoteTranscript.wrapSubtitle(
     segment.translation ||
@@ -1305,6 +1319,7 @@ function renderReadnoteSubtitle(forcePriorityRefresh = false) {
 }
 
 function cleanupReadnoteSubtitles() {
+  clearTimeout(readnoteWordTimer);
   readnoteBackgroundCaptionGeneration += 1;
   readnoteBackgroundCaptionOpening = false;
   if (readnoteBackgroundCaptionVideo) {
@@ -1336,7 +1351,7 @@ function cleanupReadnoteSubtitles() {
     readnoteBackgroundCaptionMediaSessionRegistered = false;
   }
   if (readnoteSubtitleVideo && readnoteSubtitleTimeListener) {
-    readnoteSubtitleVideo.removeEventListener("timeupdate", readnoteSubtitleTimeListener);
+    for (const name of subtitleClockEvents) readnoteSubtitleVideo.removeEventListener(name, readnoteSubtitleTimeListener);
   }
   if (readnoteSubtitleVideo && readnoteSubtitleSeekListener) {
     readnoteSubtitleVideo.removeEventListener("seeking", readnoteSubtitleSeekListener);
@@ -1358,7 +1373,6 @@ function cleanupReadnoteSubtitles() {
   readnoteSubtitleActiveId = "";
   readnoteSubtitleTranslationError = "";
   readnoteSubtitleTranslationGeneration += 1;
-  readnoteSubtitleUrgentRequests.clear();
   readnoteSubtitlePrefetchInflight.clear();
   readnoteSubtitleTranslationRequests.clear();
 }

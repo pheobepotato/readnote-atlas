@@ -47,12 +47,6 @@ function quietlyRunChromeApi(operation, label) {
   }
 }
 
-const OVERLAY_SEGMENT_LIMITS = Object.freeze({
-  minChars: 28,
-  idealChars: 72,
-  maxChars: 120,
-  maxSeconds: 8,
-});
 const COMPANION_URL = "http://127.0.0.1:8791";
 const overlayTranslationCacheWrites = new Map();
 const overviewAnalysisRequests = new Map();
@@ -865,7 +859,8 @@ function normalizeTranscriptPayload(data) {
   const plainLines = [];
   const timestampedLines = [];
   for (const chunk of Array.isArray(data?.content) ? data.content : []) {
-    const cleanText = String(chunk?.text || "").replace(/>> ?/g, "").trim();
+    const cleanText = ReadnoteTranscript.cleanCaption(chunk?.text);
+    const words = ReadnoteTranscript.wordTimings(chunk?.parts, cleanText);
     if (!cleanText) continue;
     const startSeconds = Math.max(0, (Number(chunk.offset) || 0) / 1000);
     const displaySeconds = Math.floor(startSeconds);
@@ -873,6 +868,7 @@ function normalizeTranscriptPayload(data) {
     const seconds = displaySeconds % 60;
     transcript.push({
       text: cleanText,
+      ...(words ? { words } : {}),
       start: startSeconds,
       duration: Math.max(0, (Number(chunk.duration) || 0) / 1000),
       language: chunk.lang || data.lang || null,
@@ -903,8 +899,24 @@ async function handleFetchTranscript(videoId, tabId, manual = false) {
 
 async function loadTranscript(videoId, tabId, manual) {
   const key = `digest_${videoId}`;
-  const cached = (await chrome.storage.local.get(key))[key];
+  let cached = (await chrome.storage.local.get(key))[key];
   if (cached?.transcript?.length && Date.now() - cached.timestamp < digestLifetime) {
+    if (!cached.captionTimingVersion && Number.isInteger(tabId) &&
+        ["player", "youtube"].includes(cached.transcriptSource)) {
+      // Upgrade v0.4.0 caches in place. Never escalate a cache upgrade to a
+      // paid request, or discard the saved transcript when the track is gone.
+      const source = cached.transcriptSource;
+      const data = await readTabCaptions(videoId, tabId, source).catch(() => null);
+      let updated = normalizeTranscriptPayload(data);
+      if (!updated.transcript.length || (cached.transcriptLanguage && updated.language !== cached.transcriptLanguage)) {
+        updated = normalizeTranscriptPayload({ lang: cached.transcriptLanguage,
+          content: cached.transcript.map(item => ({
+            text: item.text, offset: item.start * 1000, duration: item.duration * 1000,
+          })) });
+      }
+      await saveTranscript(videoId, { ...updated, source });
+      cached = (await chrome.storage.local.get(key))[key];
+    }
     return {
       success: true, transcript: cached.transcript, transcriptText: cached.transcriptText,
       transcriptTextTimestamped: cached.transcriptTimestamped || cached.transcriptTextTimestamped,
@@ -985,7 +997,7 @@ async function saveTranscript(videoId, result) {
     ...(latest && Date.now() - latest.timestamp < digestLifetime ? latest : {}),
     transcript: result.transcript, transcriptText: result.transcriptText,
     transcriptTimestamped: result.transcriptTextTimestamped, transcriptLanguage: result.language,
-    transcriptSource: result.source, timestamp: Date.now(),
+    transcriptSource: result.source, captionTimingVersion: 1, timestamp: Date.now(),
   } });
 }
 
@@ -1318,7 +1330,8 @@ async function handleGetOverlayState(videoId, tabId) {
     ? configuredMode
     : ReadnoteTranscript.DEFAULT_DISPLAY_MODE;
   if (mode === "off") return { success: true, mode, segments: [] };
-  if (!cached?.transcript?.length || Date.now() - cached.timestamp >= digestLifetime) {
+  if (!cached?.transcript?.length || Date.now() - cached.timestamp >= digestLifetime ||
+      (!cached.captionTimingVersion && ["player", "youtube"].includes(cached.transcriptSource))) {
     const result = await handleFetchTranscript(videoId, tabId);
     if (!result.success) return { ...result, pending: false, mode };
     cached = (await chrome.storage.local.get(cacheKey))[cacheKey];
@@ -1330,14 +1343,10 @@ async function handleGetOverlayState(videoId, tabId) {
   if (hasAiKey) void ensureOverviewForVideo(videoId, tabId, cached);
 
   const translations = cached.paragraphCache || {};
-  const segments = ReadnoteTranscript.groupEntries(
-    cached.transcript,
-    OVERLAY_SEGMENT_LIMITS,
-  ).map(
+  const segments = ReadnoteTranscript.playbackSegments(cached.transcript).map(
     (segment) => ({
       ...segment,
-      translation:
-        translations[ReadnoteTranscript.translationKey(videoId, segment)] || "",
+      translation: ReadnoteTranscript.cleanCaption(translations[ReadnoteTranscript.translationKey(videoId, segment)]),
     }),
   );
   return {
@@ -1447,10 +1456,7 @@ async function handleTranslateOverlayBatch(videoId, segmentIds, { onPartial } = 
   if (!cached?.transcript?.length) {
     return { success: false, error: "Transcript is not ready." };
   }
-  const segments = ReadnoteTranscript.groupEntries(
-    cached.transcript,
-    OVERLAY_SEGMENT_LIMITS,
-  );
+  const segments = ReadnoteTranscript.playbackSegments(cached.transcript);
   const requestedIds = [...new Set(Array.isArray(segmentIds) ? segmentIds : [])]
     .filter((id) => typeof id === "string")
     .slice(0, 8);
@@ -1465,7 +1471,7 @@ async function handleTranslateOverlayBatch(videoId, segmentIds, { onPartial } = 
   const missing = [];
   requested.forEach((segment) => {
     const existing = cachedTranslations[ReadnoteTranscript.translationKey(videoId, segment)];
-    if (existing) translations.set(segment.id, existing);
+    if (existing) translations.set(segment.id, ReadnoteTranscript.cleanCaption(existing));
     else missing.push(segment);
   });
 
@@ -1488,7 +1494,7 @@ async function handleTranslateOverlayBatch(videoId, segmentIds, { onPartial } = 
     }
     for (const item of result.translatedContent?.segments || []) {
       if (typeof item?.id === "string" && typeof item?.text === "string" && item.text.trim()) {
-        translations.set(item.id, item.text.trim());
+        translations.set(item.id, ReadnoteTranscript.cleanCaption(item.text));
       }
     }
   }
@@ -2302,6 +2308,7 @@ globalThis.__YTD_TRANSLATION_TESTING__ = {
   handleFetchTranscript,
   importCaptions,
   handleGetOverlayState,
+  handleTranslateOverlayBatch,
   requestAiCompletion,
   callAiTranslation,
   validateTranscriptBatchRequest,
