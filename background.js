@@ -594,8 +594,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === "cancelArticleTranslation") {
+    const key = articleRequestKey(sender, message.requestId);
+    paragraphRequests.get(key)?.abort();
+    sendResponse({ success: true });
+    return;
+  }
+
   if (message.action === "translateArticle") {
-    handleTranslateArticle(message.payload)
+    handleTranslateArticle(message.payload, articleRequestKey(sender, message.requestId))
       .then(sendResponse)
       .catch((err) => sendResponse({ success: false, error: err.message }));
     return true;
@@ -1540,8 +1547,7 @@ async function syncNoteToKnowledgeBase(note) {
   }
 }
 
-async function companionPost(path, body, timeoutMs = 10_000) {
-  const controller = new AbortController();
+async function companionPost(path, body, timeoutMs = 10_000, controller = new AbortController()) {
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${COMPANION_URL}${path}`, {
@@ -1564,11 +1570,25 @@ async function handleSyncArticleExcerpt(excerpt) {
   return companionPost("/sync-excerpt", { excerpt });
 }
 
-async function handleTranslateArticle(payload) {
+const paragraphRequests = new Map();
+
+function articleRequestKey(sender, id) {
+  if (!id || typeof id !== "string" || sender.tab?.id == null) return null;
+  return [sender.tab.id, sender.frameId, sender.documentId, id].join(":");
+}
+
+async function handleTranslateArticle(payload, key) {
   if (!Array.isArray(payload?.paragraphs) || !payload.paragraphs.length) {
     return { success: false, error: "No article paragraphs supplied." };
   }
-  return companionPost("/translate", payload, 120_000);
+  if (!key) return companionPost("/translate", payload, 120_000);
+  const controller = new AbortController();
+  paragraphRequests.set(key, controller);
+  try {
+    return await companionPost("/translate", payload, 24_000, controller);
+  } finally {
+    paragraphRequests.delete(key);
+  }
 }
 
 async function replaceStoredNote(note) {

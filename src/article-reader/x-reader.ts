@@ -231,6 +231,8 @@ export function canTranslateX(): boolean {
 
 export function collectXBlocks(retry: boolean): PageTranslationBlock[] {
   if (!canTranslateX()) return [];
+  const focused: PageTranslationBlock[] = [];
+  const status = location.pathname.match(/\/status\/(\d+)/)?.[1];
   const visible: PageTranslationBlock[] = [];
   const nearby: PageTranslationBlock[] = [];
   let candidates = document.querySelectorAll<HTMLElement>(roots);
@@ -252,15 +254,20 @@ export function collectXBlocks(retry: boolean): PageTranslationBlock[] {
         group = prepare(root);
         mounted.set(root, group);
       }
-      const queue = rect.top < innerHeight && rect.bottom >= 0 ? visible : nearby;
+      const inView = rect.top < innerHeight && rect.bottom >= 0;
+      const article = root.closest('article');
+      const main = status && article?.querySelector('time')?.closest('a')?.pathname.endsWith('/status/' + status);
+      const queue = !inView ? nearby : main ? focused : visible;
       for (const block of group.blocks) {
-        if (!block.element.textContent || (retry && block.element.classList.contains("rk-translation-error"))) queue.push(block);
+        const slot = block.element;
+        if (!slot.textContent || slot.classList.contains("rk-translation-pending") ||
+            (retry && slot.classList.contains("rk-translation-error"))) queue.push(block);
       }
     }
   } finally {
     observe();
   }
-  return visible.concat(nearby);
+  return focused.concat(visible, nearby);
 }
 
 export function isXReadingText(element: Element): boolean {

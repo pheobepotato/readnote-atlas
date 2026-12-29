@@ -29,7 +29,8 @@ import {
   type TranslationBlock
 } from "./translation";
 import { collectPageTranslationBlocks, ensureTranslationElement, translationElement } from "./translation-dom";
-import { onX, canTranslateX, collectXBlocks, watchX, xCacheId } from "./x-reader";
+import { onX, canTranslateX } from "./x-reader";
+import { XTranslations } from "./x-translations";
 import { mountLookup, selectedTerm } from "./word-lookup";
 
 const TOOLBAR_WIDTH = 312;
@@ -675,43 +676,51 @@ async function saveExcerptFromSelection(): Promise<void> {
 }
 
 function insertTranslationAfter(element: HTMLElement, text: string): void {
-  const translation = onX ? element : ensureTranslationElement(element);
+  const translation = ensureTranslationElement(element);
   translation.hidden = !translationsVisible;
   translation.textContent = text;
   translation.classList.remove("rk-translation-pending", "rk-translation-error");
 }
 
 function markTranslationPending(element: HTMLElement): void {
-  const translation = onX ? element : ensureTranslationElement(element);
+  const translation = ensureTranslationElement(element);
   translation.hidden = !translationsVisible;
   translation.classList.remove("rk-translation-error");
   translation.classList.add("rk-translation-pending");
-  translation.textContent = onX ? "…" : "Translating...";
+  translation.textContent = "Translating...";
 }
 
 function markTranslationError(element: HTMLElement): void {
-  const translation = onX ? element : translationElement(element);
+  const translation = translationElement(element);
   if (!translation) {
     return;
   }
   translation.classList.remove("rk-translation-pending");
   translation.classList.add("rk-translation-error");
-  translation.textContent = onX ? "Translation paused · More → Retry" : "Translation paused. Tap Translate to retry.";
+  translation.textContent = "Translation paused. Tap Translate to retry.";
 }
 
 function collectTranslationBlocks(sourceId: string): Array<TranslationBlock & { element: HTMLElement }> {
   return collectPageTranslationBlocks(sourceId);
 }
 
-async function requestTranslations(paragraphs: string[], context?: string): Promise<string[] | null> {
+async function requestTranslations(paragraphs: string[], context?: string, signal?: AbortSignal): Promise<string[] | null> {
   if (onX && !canTranslateX()) return null;
+  const requestId = signal ? crypto.randomUUID() : undefined;
   let timeoutId: number | undefined;
+  let cancel: (() => void) | undefined;
   try {
     const timeout = new Promise<never>((_resolve, reject) => {
-      timeoutId = window.setTimeout(() => reject(new Error("Translation timed out")), 130_000);
+      cancel = () => {
+        reject(new Error("Translation stopped"));
+        if (requestId) runExtensionTask(() => chrome.runtime.sendMessage({ action: "cancelArticleTranslation", requestId }));
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
+      timeoutId = window.setTimeout(cancel, signal ? 25_000 : 130_000);
     });
     const data = (await Promise.race([timeout, chrome.runtime.sendMessage({
       action: "translateArticle",
+      ...(requestId ? { requestId } : {}),
       payload: context !== undefined
         ? { mode: "lookup", source: { context }, paragraphs }
         : { source: { title: document.title, url: canonicalizeUrl(location.href) }, paragraphs }
@@ -727,6 +736,7 @@ async function requestTranslations(paragraphs: string[], context?: string): Prom
     return null;
   } finally {
     window.clearTimeout(timeoutId);
+    if (cancel) signal?.removeEventListener("abort", cancel);
   }
 }
 
@@ -735,7 +745,7 @@ async function translateBatchWithFallback(batch: Array<TranslationBlock & { elem
   const translations = batchTranslations ?? batch.map(() => "");
   if (batch.length === 1) return translations;
   for (let index = 0; index < batch.length; index += 1) {
-    if (!translationsVisible || (onX && (!batch[index].element.isConnected || refreshX))) break;
+    if (!translationsVisible) break;
     if (!isUsableTranslationText(translations[index])) {
       const [translation] = (await requestTranslations([batch[index].text])) ?? [];
       translations[index] = translation ?? "";
@@ -746,16 +756,16 @@ async function translateBatchWithFallback(batch: Array<TranslationBlock & { elem
 
 let activeTranslation: Promise<void> | null = null;
 let translationsVisible = false;
-let stopWatchingX: (() => void) | undefined;
-let refreshX = false;
+let xTranslations: XTranslations | undefined;
 
 function updateTranslationControls(): void {
   const toggle = document.querySelector<HTMLButtonElement>(".rk-page-actions-toggle");
   if (!toggle) return;
   toggle.setAttribute("aria-pressed", String(translationsVisible));
-  toggle.setAttribute("aria-busy", String(translationsVisible && Boolean(activeTranslation)));
+  const busy = xTranslations?.busy ?? Boolean(activeTranslation);
+  toggle.setAttribute("aria-busy", String(translationsVisible && busy));
   const hasTranslation = Boolean(document.querySelector(".rk-translation:not([hidden], .rk-translation-pending, .rk-translation-error)"));
-  const failed = translationsVisible && !activeTranslation && !hasTranslation && (!onX || !!document.querySelector(".rk-translation-error"));
+  const failed = translationsVisible && !busy && !hasTranslation && (!onX || !!document.querySelector(".rk-translation-error"));
   toggle.classList.toggle("rk-failed", failed);
   if (failed) toggle.title = "Translation unavailable · open More to retry";
   else if (!translationsVisible) toggle.title = "Show translations — keep notes and highlights";
@@ -767,9 +777,8 @@ function setTranslationsVisible(visible: boolean): void {
   translationsVisible = visible;
   if (onX) {
     if (!visible) {
-      stopWatchingX?.();
-      stopWatchingX = undefined;
-      refreshX = false;
+      xTranslations?.stop();
+      xTranslations = undefined;
     }
     updateTranslationControls();
     return;
@@ -790,24 +799,15 @@ function togglePageTranslation(): void {
 function translatePage(): Promise<void> {
   setTranslationsVisible(true);
   if (onX) {
-    if (activeTranslation && !stopWatchingX) refreshX = true;
-    stopWatchingX ??= watchX(() => {
-      if (!translationsVisible) return;
-      if (activeTranslation) refreshX = true;
-      else runExtensionTask(() => runTranslation(false));
-    });
+    xTranslations ??= new XTranslations(
+      async (text, signal) => (await requestTranslations([text], undefined, signal))?.[0],
+      updateTranslationControls
+    );
+    return xTranslations.translate();
   }
-  return runTranslation(true);
-}
-
-function runTranslation(retry: boolean): Promise<void> {
   if (!activeTranslation) {
-    activeTranslation = translatePageOnce(retry).finally(() => {
+    activeTranslation = translatePageOnce().finally(() => {
       activeTranslation = null;
-      if (refreshX && translationsVisible) {
-        refreshX = false;
-        runExtensionTask(() => runTranslation(false));
-      }
       updateTranslationControls();
     });
   }
@@ -815,14 +815,13 @@ function runTranslation(retry: boolean): Promise<void> {
   return activeTranslation;
 }
 
-async function translatePageOnce(retry: boolean): Promise<void> {
+async function translatePageOnce(): Promise<void> {
   if (!currentSource) {
     currentSource = await captureSource();
   }
 
-  const source = onX ? { id: xCacheId } : currentSource;
-  const blocks = onX ? collectXBlocks(retry) : collectTranslationBlocks(source.id);
-  if (onX && !blocks.length) return;
+  const source = currentSource;
+  const blocks = collectTranslationBlocks(source.id);
   if (blocks.length === 0) {
     setTranslationsVisible(false);
     showToast("Nothing to translate");
@@ -830,7 +829,7 @@ async function translatePageOnce(retry: boolean): Promise<void> {
   }
 
   const cached = await listTranslations(source.id);
-  if (!translationsVisible || refreshX) return;
+  if (!translationsVisible) return;
   const cachedByKey = new Map(
     cached.filter((translation) => isUsableTranslationText(translation.translation)).map((translation) => [
       translation.textHash,
@@ -849,16 +848,14 @@ async function translatePageOnce(retry: boolean): Promise<void> {
 
   const batches = createTranslationBatches(uniqueTranslationBlocks(blocks), cachedKeys, { firstBatchSize: 1, batchSize: 3 });
   if (batches.length === 0) {
-    if (!onX) showToast("Translated");
+    showToast("Translated");
     return;
   }
 
-  if (!onX) showToast(cachedBlockCount > 0 ? "Continuing translation" : "Translating");
+  showToast(cachedBlockCount > 0 ? "Continuing translation" : "Translating");
   let translatedCount = cachedBlockCount;
-  for (const pending of batches) {
-    if (!translationsVisible || refreshX || (onX && !canTranslateX())) break;
-    const batch = onX ? pending.filter(item => item.element.isConnected) : pending;
-    if (!batch.length) continue;
+  for (const batch of batches) {
+    if (!translationsVisible) break;
     const batchKeys = new Set(batch.map((item) => item.key));
     const occurrences = blocks.filter((item) => batchKeys.has(item.key) && item.element.isConnected);
     occurrences.forEach((item) => markTranslationPending(item.element));
@@ -884,7 +881,7 @@ async function translatePageOnce(retry: boolean): Promise<void> {
     });
 
     if (records.length > 0) {
-      await saveTranslations(source.id, records, onX ? 500 : undefined);
+      await saveTranslations(source.id, records);
       const savedKeys = new Set(records.map((record) => record.textHash));
       translatedCount += occurrences.filter((item) => savedKeys.has(item.key)).length;
     }
@@ -896,7 +893,7 @@ async function translatePageOnce(retry: boolean): Promise<void> {
     });
   }
 
-  if (!translationsVisible || onX) return;
+  if (!translationsVisible) return;
   if (translatedCount > 0) {
     showToast(`Translated ${Math.min(translatedCount, blocks.length)}/${blocks.length}`);
   } else {

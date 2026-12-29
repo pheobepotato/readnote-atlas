@@ -562,6 +562,22 @@
   border-left-color: currentColor;
 }
 
+.rk-translation[data-rk-x] .rk-x-retry {
+  appearance: none;
+  color: inherit;
+  background: color-mix(in srgb, #1d9bf0 12%, transparent);
+  border: 0;
+  border-radius: 6px;
+  margin-inline-start: 8px;
+  padding: 3px 9px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rk-translation[data-rk-x] .rk-x-retry:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, #1d9bf0 24%, transparent);
+}
+
 ::highlight(rk-x-original) {
   background-color: rgba(29, 155, 240, 0.19);
 }

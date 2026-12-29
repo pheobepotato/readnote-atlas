@@ -248,9 +248,10 @@ export async function translateParagraphs(input, options = {}) {
 
   let fetchImpl = options.fetchImpl ?? fetch;
   const url = provider.kind === "chat" ? `${provider.baseUrl}/chat/completions` : provider.url;
+  const deadline = AbortSignal.timeout(110_000);
   const init = {
     method: "POST",
-    signal: AbortSignal.timeout(110_000),
+    signal: options.signal ? AbortSignal.any([options.signal, deadline]) : deadline,
     headers: {
       authorization: `Bearer ${provider.apiKey}`,
       "content-type": "application/json"

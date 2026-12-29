@@ -43,7 +43,7 @@ npm run companion
 
 Open [local setup](http://127.0.0.1:8791/setup), choose DeepSeek, OpenAI or MiniMax, and enter your API key. Restart the companion after changing credentials and keep it running while you read. The same setup page lets you connect Obsidian or Notion separately.
 
-Open an English post on X and click the translation icon on the right edge. Blue means bilingual reading is on. Hover over the icon to reveal **Retry translation** in the menu. Click the icon again to stop new requests. Atlas skips usernames, engagement counts, editors and direct messages.
+Open an English post on X and click the translation icon on the right edge. Blue means bilingual reading is on. Each X tab translates up to three paragraphs at once, prioritizing the open post while it’s in view. After six seconds you can click **Retry** beside a slow paragraph. After about 25 seconds that paragraph pauses while others continue. Use **Retry translation** in the icon menu to retry slow or failed paragraphs. Click the icon again to stop translation. Atlas skips usernames, engagement counts, editors and direct messages.
 
 ### YouTube
 

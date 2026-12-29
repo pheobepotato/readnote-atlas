@@ -620,6 +620,8 @@
 	}
 	function collectXBlocks(retry) {
 		if (!canTranslateX()) return [];
+		const focused = [];
+		const status = location.pathname.match(/\/status\/(\d+)/)?.[1];
 		const visible = [];
 		const nearby = [];
 		let candidates = document.querySelectorAll(roots);
@@ -638,17 +640,186 @@
 					group = prepare(root);
 					mounted.set(root, group);
 				}
-				const queue = rect.top < innerHeight && rect.bottom >= 0 ? visible : nearby;
-				for (const block of group.blocks) if (!block.element.textContent || retry && block.element.classList.contains("rk-translation-error")) queue.push(block);
+				const inView = rect.top < innerHeight && rect.bottom >= 0;
+				const article = root.closest("article");
+				const main = status && article?.querySelector("time")?.closest("a")?.pathname.endsWith("/status/" + status);
+				const queue = !inView ? nearby : main ? focused : visible;
+				for (const block of group.blocks) {
+					const slot = block.element;
+					if (!slot.textContent || slot.classList.contains("rk-translation-pending") || retry && slot.classList.contains("rk-translation-error")) queue.push(block);
+				}
 			}
 		} finally {
 			observe();
 		}
-		return visible.concat(nearby);
+		return focused.concat(visible, nearby);
 	}
 	function isXReadingText(element) {
 		return Boolean(element.closest(roots)) && !element.closest(skip);
 	}
+	//#endregion
+	//#region src/article-reader/x-translations.ts
+	var concurrency = 3;
+	var cacheLimit = 500;
+	var writes = Promise.resolve();
+	function render(slot, text, state, retry) {
+		slot.hidden = false;
+		slot.classList.toggle("rk-translation-pending", state === "pending");
+		slot.classList.toggle("rk-translation-error", state === "error");
+		slot.textContent = text;
+		if (!retry) return;
+		const button = document.createElement("button");
+		button.type = "button";
+		button.className = "rk-x-retry";
+		button.textContent = "Retry";
+		button.setAttribute("aria-label", "Retry this paragraph");
+		button.addEventListener("click", (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			retry();
+		});
+		slot.append(button);
+	}
+	var XTranslations = class {
+		request;
+		updateControls;
+		queued = /* @__PURE__ */ new Map();
+		running = /* @__PURE__ */ new Map();
+		cache = /* @__PURE__ */ new Map();
+		closed = false;
+		ready = writes.then(async () => {
+			for (const record of await listTranslations(xCacheId)) if (isUsableTranslationText(record.translation)) this.cache.set(record.textHash, record.translation);
+		});
+		unwatch = watchX(() => runExtensionTask(() => this.scan(false)));
+		drained;
+		idle = Promise.resolve();
+		constructor(request, updateControls) {
+			this.request = request;
+			this.updateControls = updateControls;
+		}
+		get busy() {
+			return this.running.size > 0;
+		}
+		stop() {
+			this.closed = true;
+			this.unwatch?.();
+			this.queued.clear();
+			for (const job of this.running.values()) job.controller.abort();
+			this.running.clear();
+			this.drained?.();
+		}
+		async translate() {
+			await this.scan(true);
+			await this.idle;
+			await writes;
+		}
+		async scan(retry) {
+			await this.ready;
+			if (this.closed) return;
+			this.queued.clear();
+			for (const { key, text, element } of collectXBlocks(retry)) {
+				const cached = this.cache.get(key);
+				if (cached) {
+					render(element, cached);
+					continue;
+				}
+				const active = this.running.get(key);
+				if (active) {
+					if (!active.slots.has(element)) {
+						active.slots.add(element);
+						this.pending(active, element);
+					}
+					continue;
+				}
+				let job = this.queued.get(key);
+				if (!job) {
+					job = {
+						key,
+						text,
+						slots: /* @__PURE__ */ new Set()
+					};
+					this.queued.set(key, job);
+				}
+				job.slots.add(element);
+				if (element.classList.contains("rk-translation-error")) render(element, "Queued", "pending");
+			}
+			for (const job of this.running.values()) {
+				for (const slot of job.slots) if (!slot.isConnected) job.slots.delete(slot);
+				if (!job.slots.size || !canTranslateX()) job.controller.abort();
+				else if (retry && job.slow) this.retry(job);
+			}
+			this.pump();
+		}
+		retry(job) {
+			if (this.closed || !canTranslateX()) return;
+			const active = this.running.get(job.key);
+			if (active && active !== job) return;
+			active?.controller.abort();
+			for (const slot of job.slots) render(slot, "Queued", "pending");
+			this.queued = new Map([[job.key, job], ...this.queued]);
+			this.pump();
+		}
+		pending(job, slot) {
+			if (job.slow) render(slot, "Still translating", "pending", () => this.retry(job));
+			else render(slot, "Translating…", "pending");
+		}
+		pump() {
+			if (this.closed) return;
+			if (!canTranslateX()) this.queued.clear();
+			for (const [key, job] of this.queued) {
+				if (this.running.size >= concurrency) break;
+				if (this.running.has(key)) continue;
+				this.queued.delete(key);
+				if (![...job.slots].some((slot) => slot.isConnected)) continue;
+				if (!this.drained) this.idle = new Promise((resolve) => {
+					this.drained = resolve;
+				});
+				const active = {
+					...job,
+					controller: new AbortController(),
+					slow: false
+				};
+				this.running.set(key, active);
+				runExtensionTask(() => this.run(active));
+			}
+			if (!this.busy) {
+				this.drained?.();
+				this.drained = void 0;
+			}
+			this.updateControls();
+		}
+		async run(job) {
+			const { key, text, slots, controller } = job;
+			for (const slot of slots) this.pending(job, slot);
+			const timer = window.setTimeout(() => {
+				job.slow = true;
+				for (const slot of slots) this.pending(job, slot);
+			}, 6e3);
+			try {
+				const translation = await this.request(text, controller.signal);
+				if (controller.signal.aborted || !canTranslateX()) return;
+				if (!translation) {
+					for (const slot of slots) render(slot, "Translation paused", "error", () => this.retry(job));
+					return;
+				}
+				for (const slot of slots) render(slot, translation);
+				this.cache.set(key, translation);
+				if (this.cache.size > cacheLimit) this.cache.delete(this.cache.keys().next().value);
+				const record = createTranslationRecord({
+					sourceId: xCacheId,
+					text,
+					translation
+				});
+				writes = writes.then(async () => {
+					await saveTranslations(xCacheId, [record], cacheLimit);
+				}).catch(() => {});
+			} finally {
+				window.clearTimeout(timer);
+				this.running.delete(key);
+				this.pump();
+			}
+		}
+	};
 	//#endregion
 	//#region src/article-reader/word-lookup.ts
 	var cache = /* @__PURE__ */ new Map();
@@ -1248,37 +1419,48 @@
 		resetPendingSelection();
 	}
 	function insertTranslationAfter(element, text) {
-		const translation = onX ? element : ensureTranslationElement(element);
+		const translation = ensureTranslationElement(element);
 		translation.hidden = !translationsVisible;
 		translation.textContent = text;
 		translation.classList.remove("rk-translation-pending", "rk-translation-error");
 	}
 	function markTranslationPending(element) {
-		const translation = onX ? element : ensureTranslationElement(element);
+		const translation = ensureTranslationElement(element);
 		translation.hidden = !translationsVisible;
 		translation.classList.remove("rk-translation-error");
 		translation.classList.add("rk-translation-pending");
-		translation.textContent = onX ? "…" : "Translating...";
+		translation.textContent = "Translating...";
 	}
 	function markTranslationError(element) {
-		const translation = onX ? element : translationElement(element);
+		const translation = translationElement(element);
 		if (!translation) return;
 		translation.classList.remove("rk-translation-pending");
 		translation.classList.add("rk-translation-error");
-		translation.textContent = onX ? "Translation paused · More → Retry" : "Translation paused. Tap Translate to retry.";
+		translation.textContent = "Translation paused. Tap Translate to retry.";
 	}
 	function collectTranslationBlocks(sourceId) {
 		return collectPageTranslationBlocks(sourceId);
 	}
-	async function requestTranslations(paragraphs, context) {
+	async function requestTranslations(paragraphs, context, signal) {
 		if (onX && !canTranslateX()) return null;
+		const requestId = signal ? crypto.randomUUID() : void 0;
 		let timeoutId;
+		let cancel;
 		try {
 			const timeout = new Promise((_resolve, reject) => {
-				timeoutId = window.setTimeout(() => reject(/* @__PURE__ */ new Error("Translation timed out")), 13e4);
+				cancel = () => {
+					reject(/* @__PURE__ */ new Error("Translation stopped"));
+					if (requestId) runExtensionTask(() => chrome.runtime.sendMessage({
+						action: "cancelArticleTranslation",
+						requestId
+					}));
+				};
+				signal?.addEventListener("abort", cancel, { once: true });
+				timeoutId = window.setTimeout(cancel, signal ? 25e3 : 13e4);
 			});
 			const data = await Promise.race([timeout, chrome.runtime.sendMessage({
 				action: "translateArticle",
+				...requestId ? { requestId } : {},
 				payload: context !== void 0 ? {
 					mode: "lookup",
 					source: { context },
@@ -1298,13 +1480,14 @@
 			return null;
 		} finally {
 			window.clearTimeout(timeoutId);
+			if (cancel) signal?.removeEventListener("abort", cancel);
 		}
 	}
 	async function translateBatchWithFallback(batch) {
 		const translations = await requestTranslations(batch.map((item) => item.text)) ?? batch.map(() => "");
 		if (batch.length === 1) return translations;
 		for (let index = 0; index < batch.length; index += 1) {
-			if (!translationsVisible || onX && (!batch[index].element.isConnected || refreshX)) break;
+			if (!translationsVisible) break;
 			if (!isUsableTranslationText(translations[index])) {
 				const [translation] = await requestTranslations([batch[index].text]) ?? [];
 				translations[index] = translation ?? "";
@@ -1314,15 +1497,15 @@
 	}
 	var activeTranslation = null;
 	var translationsVisible = false;
-	var stopWatchingX;
-	var refreshX = false;
+	var xTranslations;
 	function updateTranslationControls() {
 		const toggle = document.querySelector(".rk-page-actions-toggle");
 		if (!toggle) return;
 		toggle.setAttribute("aria-pressed", String(translationsVisible));
-		toggle.setAttribute("aria-busy", String(translationsVisible && Boolean(activeTranslation)));
+		const busy = xTranslations?.busy ?? Boolean(activeTranslation);
+		toggle.setAttribute("aria-busy", String(translationsVisible && busy));
 		const hasTranslation = Boolean(document.querySelector(".rk-translation:not([hidden], .rk-translation-pending, .rk-translation-error)"));
-		const failed = translationsVisible && !activeTranslation && !hasTranslation && (!onX || !!document.querySelector(".rk-translation-error"));
+		const failed = translationsVisible && !busy && !hasTranslation && (!onX || !!document.querySelector(".rk-translation-error"));
 		toggle.classList.toggle("rk-failed", failed);
 		if (failed) toggle.title = "Translation unavailable · open More to retry";
 		else if (!translationsVisible) toggle.title = "Show translations — keep notes and highlights";
@@ -1333,9 +1516,8 @@
 		translationsVisible = visible;
 		if (onX) {
 			if (!visible) {
-				stopWatchingX?.();
-				stopWatchingX = void 0;
-				refreshX = false;
+				xTranslations?.stop();
+				xTranslations = void 0;
 			}
 			updateTranslationControls();
 			return;
@@ -1354,39 +1536,27 @@
 	function translatePage() {
 		setTranslationsVisible(true);
 		if (onX) {
-			if (activeTranslation && !stopWatchingX) refreshX = true;
-			stopWatchingX ??= watchX(() => {
-				if (!translationsVisible) return;
-				if (activeTranslation) refreshX = true;
-				else runExtensionTask(() => runTranslation(false));
-			});
+			xTranslations ??= new XTranslations(async (text, signal) => (await requestTranslations([text], void 0, signal))?.[0], updateTranslationControls);
+			return xTranslations.translate();
 		}
-		return runTranslation(true);
-	}
-	function runTranslation(retry) {
-		if (!activeTranslation) activeTranslation = translatePageOnce(retry).finally(() => {
+		if (!activeTranslation) activeTranslation = translatePageOnce().finally(() => {
 			activeTranslation = null;
-			if (refreshX && translationsVisible) {
-				refreshX = false;
-				runExtensionTask(() => runTranslation(false));
-			}
 			updateTranslationControls();
 		});
 		updateTranslationControls();
 		return activeTranslation;
 	}
-	async function translatePageOnce(retry) {
+	async function translatePageOnce() {
 		if (!currentSource) currentSource = await captureSource();
-		const source = onX ? { id: xCacheId } : currentSource;
-		const blocks = onX ? collectXBlocks(retry) : collectTranslationBlocks(source.id);
-		if (onX && !blocks.length) return;
+		const source = currentSource;
+		const blocks = collectTranslationBlocks(source.id);
 		if (blocks.length === 0) {
 			setTranslationsVisible(false);
 			showToast("Nothing to translate");
 			return;
 		}
 		const cached = await listTranslations(source.id);
-		if (!translationsVisible || refreshX) return;
+		if (!translationsVisible) return;
 		const cachedByKey = new Map(cached.filter((translation) => isUsableTranslationText(translation.translation)).map((translation) => [translation.textHash, translation]));
 		const cachedKeys = new Set(cachedByKey.keys());
 		const cachedBlockCount = blocks.filter((block) => cachedByKey.has(block.key)).length;
@@ -1399,15 +1569,13 @@
 			batchSize: 3
 		});
 		if (batches.length === 0) {
-			if (!onX) showToast("Translated");
+			showToast("Translated");
 			return;
 		}
-		if (!onX) showToast(cachedBlockCount > 0 ? "Continuing translation" : "Translating");
+		showToast(cachedBlockCount > 0 ? "Continuing translation" : "Translating");
 		let translatedCount = cachedBlockCount;
-		for (const pending of batches) {
-			if (!translationsVisible || refreshX || onX && !canTranslateX()) break;
-			const batch = onX ? pending.filter((item) => item.element.isConnected) : pending;
-			if (!batch.length) continue;
+		for (const batch of batches) {
+			if (!translationsVisible) break;
 			const batchKeys = new Set(batch.map((item) => item.key));
 			const occurrences = blocks.filter((item) => batchKeys.has(item.key) && item.element.isConnected);
 			occurrences.forEach((item) => markTranslationPending(item.element));
@@ -1426,7 +1594,7 @@
 				}));
 			});
 			if (records.length > 0) {
-				await saveTranslations(source.id, records, onX ? 500 : void 0);
+				await saveTranslations(source.id, records);
 				const savedKeys = new Set(records.map((record) => record.textHash));
 				translatedCount += occurrences.filter((item) => savedKeys.has(item.key)).length;
 			}
@@ -1434,7 +1602,7 @@
 				if (!isUsableTranslationText(translations[index])) occurrences.filter((block) => block.key === item.key).forEach((block) => markTranslationError(block.element));
 			});
 		}
-		if (!translationsVisible || onX) return;
+		if (!translationsVisible) return;
 		if (translatedCount > 0) showToast(`Translated ${Math.min(translatedCount, blocks.length)}/${blocks.length}`);
 		else showToast("Translation unavailable · open More to retry");
 	}

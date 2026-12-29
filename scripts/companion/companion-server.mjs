@@ -115,13 +115,18 @@ async function handleSetup(request, response) {
 
 async function handleTranslate(request, response) {
   const body = JSON.parse(await readRequestBody(request));
+  const controller = new AbortController();
+  response.once("close", () => {
+    if (!response.writableFinished) controller.abort();
+  });
   try {
-    const translations = await translateParagraphs(body);
+    const translations = await translateParagraphs(body, { signal: controller.signal });
     response.writeHead(200, {
       "content-type": "application/json"
     });
     response.end(JSON.stringify({ translations }));
   } catch (error) {
+    if (controller.signal.aborted) return;
     const message = String(error?.message ?? error);
     response.writeHead(message.endsWith("_api_key_missing") ? 501 : 502, {
       "content-type": "application/json"

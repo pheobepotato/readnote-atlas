@@ -367,7 +367,12 @@ test('X replaces stale replies when a post expands during a request', async () =
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const send = window.chrome.runtime.sendMessage;
-  window.chrome.runtime.sendMessage = async message => { await gate; return send(message); };
+  window.chrome.runtime.sendMessage = async message => {
+    if (message.action === 'cancelArticleTranslation') return;
+    const response = send(message);
+    if (message.payload.paragraphs[0] === 'Preview…') await gate;
+    return response;
+  };
   try {
     const run = api.translatePage();
     await new Promise(resolve => setImmediate(resolve));
@@ -500,4 +505,152 @@ test('late word results cannot overwrite a newer selection and no lookup is offe
     chooseTerm(window, api, 'word');
     assert.equal(window.document.querySelector('.rk-lookup'), null);
   } finally { release(); dom.window.close(); }
+});
+
+const flushX = () => new Promise(resolve => setImmediate(resolve));
+
+test('X expanded post shows the last paragraph while the fourth is slow, with no duplicate cache requests', async () => {
+  const lines = [before, ...bullets, after];
+  const { dom, window, api, requests } = reader(`<div data-testid="tweetText">${lines.slice(0,3).join('\n')}</div>`, xFeed);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  try {
+    api.injectPageActions();
+    await api.translatePage();
+    const send = window.chrome.runtime.sendMessage;
+    window.chrome.runtime.sendMessage = async message => {
+      const reply = send(message);
+      if (message.payload.paragraphs.includes(lines[3])) await gate;
+      return reply;
+    };
+    const post = window.document.querySelector('[data-testid]');
+    post.textContent = lines.join('\n');
+    await tickX(window);
+    const slots = post.querySelectorAll('.rk-translation');
+    assert.equal(slots.length, 5);
+    assert.ok(slots[3].classList.contains('rk-translation-pending'));
+    assert.equal(slots[4].textContent, '中文：' + after);
+    window.dispatchEvent(new window.Event('scroll'));
+    await tickX(window);
+    release();
+    await flushX();
+    assert.equal(slots[3].textContent, '中文：' + lines[3]);
+    window.document.querySelector('.rk-page-actions-toggle').click();
+    await api.translatePage();
+    assert.deepEqual(requests, lines);
+  } finally { release(); dom.window.close(); }
+});
+
+test('X reserves at most three requests, prioritizes the open post, and stops queued work on hide', async () => {
+  const {dom, window, api} = reader(`
+    <article><div data-testid="tweetText">Earlier reply.</div></article>
+    <article><a href="/author/status/42"><time></time></a><div data-testid="tweetText">First.\nSecond.\nThird.\nFourth.</div></article>
+    <article><div data-testid="tweetText">Next reply.</div></article>`, 'https://x.com/author/status/42');
+  const calls = [], releases = [];
+  window.chrome.runtime.sendMessage = async ({ action, payload }) => {
+    if (action !== 'translateArticle') return;
+    calls.push(...payload.paragraphs);
+    await new Promise(resolve => releases.push(resolve));
+    return { success:true, translations:['翻译'] };
+  };
+  try {
+    api.injectPageActions();
+    const run = api.translatePage();
+    await flushX();
+    assert.deepEqual(calls, ['First.', 'Second.', 'Third.']);
+    releases[1]();
+    await flushX();
+    assert.deepEqual(calls, ['First.', 'Second.', 'Third.', 'Fourth.']);
+    window.document.querySelector('.rk-page-actions-toggle').click();
+    releases.forEach(resolve => resolve());
+    await run;
+    assert.equal(calls.length, 4);
+    assert.equal(window.document.querySelectorAll('.rk-translation').length, 0);
+  } finally { releases.forEach(resolve => resolve()); dom.window.close(); }
+});
+
+test('X inline retry cancels a slow paragraph and late replies cannot overwrite its replacement', async () => {
+  const { dom, window, api } = reader('<div data-testid="tweetText">Slow.\nFast.</div>', xFeed);
+  const timers = [], calls = [];
+  const schedule = window.setTimeout.bind(window);
+  window.setTimeout = (fn, ms) => ms === 6000 ? timers.push(fn) : schedule(fn,ms);
+  let release;
+  window.chrome.runtime.sendMessage = async message => {
+    calls.push(message);
+    if (message.action === 'cancelArticleTranslation') return;
+    if (calls.length === 1) {
+      await new Promise(resolve => { release = resolve; });
+      return {success:true, translations:['旧回复']};
+    }
+    return {success:true, translations:[message.payload.paragraphs[0] === 'Slow.' ? '新回复' : '已完成']};
+  };
+  try {
+    const run = api.translatePage();
+    await flushX();
+    timers[0]();
+    const retry = window.document.querySelector('.rk-x-retry');
+    assert.ok(retry);
+    retry.click();
+    await flushX();
+    assert.deepEqual(calls.map(c => c.action), ['translateArticle','translateArticle','cancelArticleTranslation','translateArticle']);
+    assert.equal(calls[2].requestId, calls[0].requestId);
+    assert.notEqual(calls[0].requestId, calls[3].requestId);
+    release();
+    await run;
+    await flushX();
+    assert.deepEqual([...window.document.querySelectorAll('.rk-translation')].map(e=>e.textContent), ['新回复','已完成']);
+  } finally { release?.(); dom.window.close(); }
+});
+
+test('X times out one paragraph independently and the menu can retry it during other work', async () => {
+  const {dom, window, api} = reader('<div data-testid="tweetText">Timeout.\nBusy.</div>', xFeed);
+  const deadlines = [], calls = [];
+  const schedule = window.setTimeout.bind(window);
+  window.setTimeout = (fn, ms) => ms === 25000 ? deadlines.push(fn) : schedule(fn,ms);
+  let release;
+  window.chrome.runtime.sendMessage = async ({action,payload}) => {
+    if (action !== 'translateArticle') return;
+    calls.push(payload.paragraphs[0]);
+    if (calls.length === 1) return new Promise(()=>{});
+    if (calls.length === 2) await new Promise(resolve => {release=resolve;});
+    return {success:true, translations:['完成']};
+  };
+  try {
+    const run = api.translatePage();
+    await flushX();
+    deadlines[0]();
+    await flushX();
+    assert.ok(window.document.querySelector('.rk-translation-error .rk-x-retry'));
+    const second = api.translatePage();
+    await flushX();
+    assert.deepEqual(calls, ['Timeout.', 'Busy.', 'Timeout.']);
+    release();
+    await Promise.all([run,second]);
+    assert.equal(window.document.querySelectorAll('.rk-translation-pending, .rk-translation-error').length, 0);
+  } finally {release?.(); dom.window.close();}
+});
+
+test('X remembers an inline retry queued behind three busy requests across scroll', async () => {
+  const {dom, window, api} = reader('<div data-testid="tweetText">Fail.\nBusy A.\nBusy B.\nBusy C.</div>', xFeed);
+  const calls = [], releases = [];
+  window.chrome.runtime.sendMessage = async ({payload}) => {
+    const [text] = payload.paragraphs;
+    calls.push(text);
+    if (calls.length === 1) return {success:false};
+    if (text.startsWith('Busy')) await new Promise(resolve => releases.push(resolve));
+    return {success:true, translations:['完成']};
+  };
+  try {
+    const run = api.translatePage();
+    await flushX();
+    assert.equal(releases.length, 3);
+    window.document.querySelector('.rk-x-retry').click();
+    window.dispatchEvent(new window.Event('scroll'));
+    await tickX(window);
+    assert.equal(calls.length, 4);
+    releases.forEach(resolve => resolve());
+    await run;
+    assert.equal(calls[4], 'Fail.');
+    assert.equal(window.document.querySelector('.rk-translation').textContent, '完成');
+  } finally {releases.forEach(resolve => resolve()); dom.window.close();}
 });

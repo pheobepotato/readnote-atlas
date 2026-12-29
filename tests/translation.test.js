@@ -78,6 +78,7 @@ function loadBackgroundHelpers({
     aiBaseUrl: "https://api.deepseek.com",
     aiModel: "deepseek-v4-flash",
   },
+  onMessage,
   fetchImpl = fetch,
   setTimeoutImpl = () => 0,
   clearTimeoutImpl = () => {},
@@ -124,7 +125,7 @@ function loadBackgroundHelpers({
       sidePanel,
       runtime: {
         onInstalled: listeners,
-        onMessage: listeners,
+        onMessage: onMessage || listeners,
         openOptionsPage() {},
         getURL: (resourcePath) => `chrome-extension://test/${resourcePath}`,
         sendMessage: () => Promise.resolve({ success: true }),
@@ -1103,4 +1104,27 @@ test("overlay translation cache uses the full clean cue while English grows word
   const result = await bg.handleTranslateOverlayBatch(videoId, [segments[0].id]);
   assert.equal(result.translations[0].translation, "好");
   assert.deepEqual(calls, ["MAIN"]);
+});
+
+test('X cancellation is scoped to the sender and aborts only the requested paragraph', async () => {
+  let listener;
+  const signals = [];
+  loadBackgroundHelpers({
+    onMessage: {addListener(fn) {listener = fn;}},
+    fetchImpl: async (_, {signal}) => {
+      signals.push(signal);
+      return new Promise((_,reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    }
+  });
+  const sender = {tab:{id:42},frameId:0};
+  const send = (action, requestId, source = sender) => listener(
+    {action, requestId, payload:{paragraphs:['Text.']}}, source, () => {}
+  );
+  send('translateArticle', 'first');
+  send('translateArticle', 'second');
+  send('cancelArticleTranslation', 'first', {tab:{id:13},frameId:0});
+  assert.deepEqual(signals.map(s => s.aborted), [false,false]);
+  send('cancelArticleTranslation', 'first');
+  assert.deepEqual(signals.map(s => s.aborted), [true,false]);
+  send('cancelArticleTranslation', 'second');
 });

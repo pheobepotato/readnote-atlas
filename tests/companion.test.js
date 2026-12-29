@@ -80,3 +80,19 @@ test('word lookup selects dictionary instructions only for the lookup request', 
   const result = await translateParagraphs({mode: 'lookup', source: {context: 'We sat on the river bank.'}, paragraphs: ['bank']}, options);
   assert.deepEqual(result, ['/bæŋk/|n.|河岸']);
 });
+
+test('cancelling a paragraph also stops the provider request', async () => {
+  const {translateParagraphs} = await import('../scripts/companion/companion-openai.mjs');
+  const controller = new AbortController();
+  let signal;
+  await assert.rejects(translateParagraphs({paragraphs:['A line.']}, {
+    provider: 'deepseek', apiKey: 'test-key', signal: controller.signal,
+    fetchImpl: async (_, init) => {
+      signal = init.signal;
+      controller.abort();
+      signal.throwIfAborted();
+      return {ok:false, status:500};
+    }
+  }), {name: 'AbortError'});
+  assert.ok(signal.aborted);
+});
