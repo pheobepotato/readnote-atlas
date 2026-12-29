@@ -1,146 +1,126 @@
 # Readnote Atlas
 
-[简体中文](README.zh-CN.md)
+**Read X and articles in English and Chinese. Watch YouTube with bilingual subtitles. Save the exact passage or moment you want to revisit.**
 
-**I built Readnote Atlas to help Chinese-native readers understand the English-speaking world, from text to video.**
+[简体中文](README.zh-CN.md) · [Quick start](#quick-start) · [Set up translation](#set-up-translation) · [Install with an agent](#install-with-an-agent) · [Privacy](PRIVACY.md)
 
-Readnote Atlas keeps the original English in view while giving me the Chinese context I need. When I find something worth remembering, I can save the exact passage, timestamp, or thought and grow my own Obsidian or Notion knowledge base.
+Readnote Atlas is an open-source Chrome extension for Chinese speakers who read and watch in English. It keeps the original in view and saves your notes locally. You can also send them to your Obsidian or Notion knowledge base.
 
-> Translation is a reading aid, not the destination.
+![Example X post with Chinese under each paragraph. Hovering highlights the matching English. Double-clicking “edge” gives its meaning in this sentence.](docs/images/x-reading.png)
 
-[Install with an agent](#install-with-your-agent) · [What I can do](#what-i-can-do) · [First session](#my-first-session) · [Desktop captions](#listen-while-i-work) · [Privacy](PRIVACY.md)
+*在 X 上逐段对照，双击查词。看 YouTube 时，把值得回听的一句连同时间戳存下来。* [查看中文安装指南](README.zh-CN.md#快速安装)
 
-## Install with your agent
+## What you can do
 
-I use a coding agent such as Codex or Claude Code to set Atlas up locally. Copy the prompt below into your agent and send it together with this repository URL. The agent can clone the project, install dependencies, build it, run the checks, and load the extension when browser control is available.
+| Where | Try this |
+| --- | --- |
+| **X** | Click the translation icon on the right. Read posts, quotes, replies and long articles paragraph by paragraph. Hover over Chinese to highlight the original. New posts translate as you scroll. |
+| **Words and phrases** | In bilingual mode on X, double-click a word for its pronunciation, part of speech and meaning in context. In original view or on other articles, select up to five words and click **Look up**. |
+| **Web articles** | Highlight a line, underline a phrase or add a note. Save a passage with its source link. Switching back to the original keeps your annotations. |
+| **YouTube** | Follow bilingual captions, search the transcript, read a Chinese overview and jump back to a timestamp. Bookmark a moment without pausing to write. |
+| **Obsidian and Notion** | Keep your notes in Chrome or sync selected excerpts and video notes to your own notebook. Video links take you back to the moment you saved. |
 
-```text
-Please set up Readnote Atlas from:
-https://github.com/pheobepotato/readnote-atlas
+## Quick start
 
-Work through the setup end to end:
-1. Clone or update the repository in my workspace.
-2. Install dependencies with npm install.
-3. Build and verify it with npm run check.
-4. Load the repository as an unpacked Chrome extension from the folder containing manifest.json.
-5. Open the Readnote Atlas settings page and explain free YouTube captions and the optional keys for AI translation.
-6. Refresh any open YouTube and article tabs after loading the extension.
+**Try it without an API key.** With Chrome 116 or later, you can highlight an article and read available YouTube captions using the files already built in this repository.
 
-Keep API keys out of source files, logs, screenshots, and commits. Do not change product behavior. At the end, report the local path, extension ID, checks, and any step that still needs my manual approval.
+1. [Download the ZIP](https://github.com/pheobepotato/readnote-atlas/archive/refs/heads/main.zip), unzip it and keep the folder somewhere permanent.
+2. Open `chrome://extensions`, turn on **Developer mode** and click **Load unpacked**. Select the folder that contains `manifest.json`.
+3. Refresh an article, select a sentence and choose a highlight color. Or open a captioned YouTube video and choose **Transcript** in Atlas.
+
+Want to translate a post on X? Complete the next step first. The extension and the local companion have separate settings.
+
+## Set up translation
+
+### X, article translation and word lookup
+
+Install Node.js 22.19+ and run these commands in the folder containing `package.json`.
+
+```bash
+npm ci
+npm run companion
 ```
 
-If the agent cannot control my Chrome window, it should finish the local build and give me the one remaining Chrome step: open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select the folder containing `manifest.json`.
+Open [local setup](http://127.0.0.1:8791/setup), choose DeepSeek, OpenAI or MiniMax, and enter your API key. Restart the companion after changing credentials and keep it running while you read. The same setup page lets you connect Obsidian or Notion separately.
 
-Click the translation icon on the right edge to switch between bilingual and original views. Blue means on, and a pulsing dot indicates work in progress. Hover or focus the control to reveal the menu arrow for retries and annotation management. Your highlights, notes and translation cache stay saved.
+Open an English post on X and click the translation icon on the right edge. Blue means bilingual reading is on. Hover over the icon to reveal **Retry translation** in the menu. Click the icon again to stop new requests. Atlas skips usernames, engagement counts, editors and direct messages.
 
-## What I can do
+### YouTube
 
-### Read on X
+Open the extension’s **Options** and configure a video AI provider for translation and Overview. Choose DeepSeek, OpenAI, Gemini, OpenRouter or a custom OpenAI-compatible endpoint. Existing YouTube captions work without a key.
 
-Click the translation icon to pair English with Chinese in posts, quotes, replies, bios and articles. Long paragraphs split at sentence boundaries. Hover over Chinese to highlight the corresponding English. Clamped posts keep the native Show more control, with translations below the preview.
+Atlas displays a draggable, resizable subtitle layer directly over the player. Captions follow word timestamps when available. Open **Overview → Notes → Transcript → Library** in the side panel to explore the video and your notes. The library adds a video after ten minutes of cumulative foreground playback.
 
-While enabled, Atlas translates new reading content in and near the viewport as you scroll. It skips account labels, engagement counts, editors and direct messages. Click the icon again to stop and restore the originals. Use the menu’s **Retry translation** for missing lines. This uses the same companion and provider as articles and can incur provider charges.
+**Costs and privacy.** AI providers may charge for usage. X translation covers content near the viewport, and selecting a word in bilingual mode sends the term and nearby sentence context. On YouTube, pretranslation and Overview can start when a video loads. Caches stay in Chrome. Notes sync only to destinations you enable. See [what each service receives](PRIVACY.md).
 
-### Look up words
+## Install with an agent
 
-In bilingual mode on X, double-click or select an English word to see its pronunciation, part of speech and Chinese meaning in context. In original view or on regular articles, select a word and click **Look up**. The same action works for phrases up to five words. Press Escape or click outside to dismiss. Restart an older companion to enable full dictionary results.
+<details>
+<summary>Copy a setup prompt for Codex or Claude Code</summary>
 
-### Read
+```text
+Set up Readnote Atlas from https://github.com/pheobepotato/readnote-atlas.
+Clone it or safely update my existing checkout. Preserve local changes and .env.local.
+Use Node.js 22.19+ to run npm ci and npm run check. Load the folder containing
+manifest.json as an unpacked Chrome extension if browser access is available.
+Help me try an article highlight and existing YouTube captions without keys.
+For X translation and word lookup, start npm run companion and open
+http://127.0.0.1:8791/setup. Show me where to configure video AI separately.
+Let me enter any credentials privately. Keep them out of chat, logs and commits.
+Report the install path, check results and any remaining manual steps.
+```
 
-I open an English article and keep the original page in front of me. Atlas helps me translate readable paragraphs, highlight important lines, add annotations, and save source-linked excerpts.
+</details>
 
-### Watch
+## More ways to use Atlas
 
-I open an English YouTube interview, lecture, or conversation. Atlas shows a centered English and Simplified Chinese subtitle layer directly over the player, while the side panel builds a Chinese Overview and a complete, selectable paragraph transcript.
+<details>
+<summary>Float captions while working in another window</summary>
 
-The video workflow is designed around the moment I am watching:
+Choose **Captions → Float** in Chrome with Document Picture-in-Picture when the desktop helper is disconnected. You can change playback speed, scrub the timeline, jump 15 seconds in either direction or save a bookmark.
 
-- translations are prepared ahead of playback so the active subtitle can arrive quickly;
-- after I seek, the new playback position gets priority;
-- the subtitle box can be dragged and resized, with text reflowing to fit;
-- **Overview → Notes → Transcript → Library** keeps the side panel easy to scan.
-
-The original line follows YouTube’s word timestamps when available. Otherwise it changes at each cue. Chinese follows each cue, while the side panel groups the transcript into paragraphs. You can leave YouTube CC off.
-
-### Keep
-
-I can click the small bookmark at a strong moment, select a transcript paragraph, or write my own thought. The note keeps its timestamp and source, so I can return to the exact context later. Notes are saved locally first and can be sent to Obsidian or Notion.
-
-Videos enter my Watched Library after ten cumulative minutes of real foreground playback. It becomes a quiet record of what I have actually spent time learning.
-
-### Listen while I work
-
-On Chrome with Document Picture-in-Picture, **Captions → Float** opens the built-in window when no desktop helper is connected. It includes playback speed (1× to 2×), a draggable timeline, ±15 seconds and bookmarks. Chrome may require permission to float automatically.
-
-On macOS, I can run the optional desktop caption helper. When a YouTube video keeps playing while I switch tabs, move to another app, or minimize Chrome, Atlas shows a compact translucent caption box above my work. Returning to YouTube hides it; hovering reveals playback, speed, timeline, ±15-second seek, and bookmark controls.
+For native macOS captions, install Apple Command Line Tools and run the following command once with the ID from `chrome://extensions`.
 
 ```bash
 npm run desktop:captions -- --extension-id=YOUR_READNOTE_ATLAS_ID
 ```
 
-Pair it once with the extension ID shown in `chrome://extensions`. Later starts use `npm run desktop:captions`. See [the desktop caption guide](scripts/desktop-captions/README.md) for macOS requirements and troubleshooting.
+Later, run `npm run desktop:captions`. The overlay appears when you leave a playing YouTube tab and hides when you return. [Desktop setup and troubleshooting](scripts/desktop-captions/README.md)
 
-## My first session
-
-1. I open a captioned English YouTube video and start playback. Atlas begins preparing the transcript, translations, and Overview.
-2. I read the bilingual subtitle over the player. I open Atlas below the player to see the Chinese Overview first.
-3. I click the bookmark when a moment is worth keeping, or open **Notes** to write a personal thought.
-4. I open **Transcript** to search, select, and save a meaningful paragraph. Its timestamp takes me back to the video.
-5. I return to **Library** later to revisit videos that reached ten minutes of foreground playback.
-
-For an article, I select a passage and choose the annotation or save action that fits the thought I want to keep.
-
-## What I need for setup
-
-The agent can handle the commands. These are the services Atlas connects to when I choose those features:
-
-- Chrome 116+ and Node.js 22.19+;
-- no key for existing YouTube captions. Supadata is an optional last resort, disabled even if an older installation saved a key.
-- for translation and Overview, an API key for a video provider such as DeepSeek, OpenAI, Google Gemini, OpenRouter, or a custom OpenAI-compatible endpoint;
-- the optional local companion on `127.0.0.1:8791` for article translation and Obsidian/Notion sync;
-- macOS, Node.js, and Apple Command Line Tools (`swiftc`) for desktop captions.
-
-Provider usage can cost money, so I set spending limits in the provider account. A new or uncached translation can still take a moment; Atlas pre-translates and caches ahead to keep playback smooth.
+</details>
 
 <details>
-<summary>Local commands</summary>
+<summary>Find missing captions or import a subtitle file</summary>
+
+Open YouTube’s **Show transcript** and retry in Atlas. Caption availability varies. Shorts, live streams and private videos are unsupported. Supadata is an optional fallback that is off by default.
+
+Import an SRT or WebVTT file up to 1 MB from the side panel. For local WAV audio, install [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a model, then run `npm run captions:whisper -- recording.wav ggml-base.en.bin`. Import the resulting `recording.wav.srt`. Audio stays on your device. Imported text can go to your selected AI provider.
+
+</details>
+
+<details>
+<summary>Develop, verify or update a local copy</summary>
 
 ```bash
-npm run build              # build the article reader
-npm test                   # run product and unit tests
-npm run typecheck          # check TypeScript
-npm run check              # build, typecheck, test, and audit the release set
-npm run package            # create dist/readnote-atlas-v0.4.1.zip
-npm run companion          # start article translation and knowledge sync
-npm run desktop:captions   # start the optional macOS caption helper
+git clone https://github.com/pheobepotato/readnote-atlas.git
+cd readnote-atlas
+npm ci
+npm run check
 ```
 
-To start the companion, run `npm run companion` and open `http://127.0.0.1:8791/setup`. Configure only the destinations and providers I want to use. Secrets stay in the ignored `.env.local` file.
+`npm run check` builds the extension, checks TypeScript, runs tests and audits the release files. Run `npm run package` to create an extension ZIP in `dist/`.
+
+For a Git checkout, run `git pull --ff-only`, `npm ci` and `npm run check`. For a ZIP installation, replace the application files in the same folder while keeping your private `.env.local`. Reload Atlas in `chrome://extensions`, refresh open tabs and restart any running helpers.
 
 </details>
 
-<details>
-<summary>Questions I may have</summary>
+## Why I built it
 
-**Why is a video not translated?** Without a video AI key, Atlas displays the original captions. It checks the cache, the YouTube player or open transcript, then public YouTube captions through a bundled library. Availability varies by video and can change with YouTube. Shorts, live streams and private videos are unsupported.
+When a long post ends with a wall of translated text, I lose my place. A bookmark for a whole interview leaves me searching for the minute that mattered. I built Atlas so I could check a sentence and come back to the part that made me stop.
 
-**What if there are no captions?** Open YouTube’s **Show transcript** and retry in Atlas. If that fails, import an SRT or WebVTT file up to 1 MB from the side panel. For a local WAV file you can run `npm run captions:whisper -- recording.wav ggml-base.en.bin` with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) installed and import `recording.wav.srt`. The optional CLI and model are separate downloads. Atlas looks for `whisper-cli` in `dist/whisper/` or on PATH and defaults to `dist/whisper/ggml-tiny.en.bin` if the model path is omitted. Audio stays on your device.
+> Translation is a reading aid, not the destination.
 
-**Where is my data?** Notes, transcripts, caches, settings, and watched progress stay in Chrome local storage. YouTube caption fetching, pretranslation, and Overview generation can begin when a video loads. Only an enabled Supadata fallback receives the video URL when free sources fail. The selected AI provider can receive transcript text, including imported captions, for translation and analysis.
-
-**Why does a translation sometimes wait?** Atlas pre-translates ahead, caches results, and prioritizes the active cue after a seek. A new video, an uncached position, provider rate limits, or network delay can still add a wait.
-
-**How do I update?** In my local repository, I run `git pull --ff-only`, `npm install`, and `npm run build`, reload Atlas at `chrome://extensions`, refresh open pages, and restart the desktop helper if its code changed.
-
-</details>
-
-## Why I built Atlas
-
-I started with Readnote because understanding a passage matters more when I can keep my own thought beside its source. Interviews, lectures, and long conversations deserve the same treatment. Atlas brings text and video into one loop:
-
-`Source → bilingual understanding → precise selection → personal note → Obsidian / Notion`
-
-The source remains primary. English stays available for nuance, Chinese lowers the language barrier, and every note remains close enough to revisit. The interface follows the Readnote visual language: quiet, direct, and designed to help me keep learning rather than collect translations.
+[Report a problem or suggest a feature](https://github.com/pheobepotato/readnote-atlas/issues). A public example, the action you took and what you expected are especially helpful. Remove private information and API keys from screenshots.
 
 ## Origins and attribution
 

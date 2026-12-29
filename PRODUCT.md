@@ -1,16 +1,16 @@
-# Readnote Atlas Product Brief (v0.3)
+# Readnote Atlas Product Brief
 
 ## Product promise
 
-**Understand English in context. Keep only what becomes yours.**
+**Read English with Chinese alongside it. Return to the exact passage or video moment behind a note.**
 
-Readnote Atlas is not a translation archive and not a generic summarizer. It is a reading layer for source material and a capture path into a user-owned knowledge base.
+Readnote Atlas is a Chrome extension for Chinese speakers reading English posts on X, studying web articles and watching YouTube. Readers can check a word in its sentence, save a source-linked excerpt, and sync their notes to Obsidian or Notion.
 
 ## Primary loop
 
 `Source → bilingual understanding → precise selection → personal note → Obsidian / Notion`
 
-The loop is identical for text and video. A video timestamp plays the same role as a paragraph anchor on an article page.
+An article note keeps the selected text and source URL. A video note adds a playable timestamp.
 
 ## Experience principles
 
@@ -23,7 +23,9 @@ The loop is identical for text and video. A video timestamp plays the same role 
 ## Information architecture
 
 - **Original surface**
-  - Article: inline translation and selection toolbar.
+  - X pairs English with Chinese paragraph by paragraph. Hovering over a translation highlights the English source. Scrolling brings new posts into the translation queue.
+  - Selecting an English word in X bilingual mode opens a contextual lookup. Other articles, original view and phrases up to five words use an explicit **Look up** action.
+  - Articles support inline translation, highlights, annotations and source-linked excerpts.
   - Video: bilingual player subtitles and a low-friction bookmark action.
 - **Side panel**
   - Overview: the default tab, automatically generating one comprehensive Chinese account of the full discussion.
@@ -56,13 +58,16 @@ The surface uses neutral graphite translucency, white English, pale-yellow Chine
 
 - Local annotations and saved video notes do not require a knowledge-sync destination.
 - YouTube captions need no key. Automatic translation and Overview can incur charges with a configured video AI provider.
-- Article translation and Obsidian/Notion sync use the separate optional knowledge companion on port 8791.
+- X and article translation, word lookup and Obsidian/Notion sync use the local companion on port 8791. Translation and lookup require an article provider key.
 - Native desktop captions require macOS, Node.js, Apple Command Line Tools, and a running paired helper. This distribution does not provide native auto-start or a Windows/Linux desktop helper.
 - Translation scheduling minimizes waits, but network/provider latency and uncached seeks are not guaranteed to be instantaneous.
 - Watched Library counts foreground playback, not background listening. Shorts, live streams and private videos are unsupported. When retrieval fails, the side panel accepts SRT and WebVTT files.
 
-## v0.3 acceptance criteria
+## Acceptance criteria
 
+- A reader can follow an X post paragraph by paragraph, identify the English behind a translation and return to the unmodified post.
+- Scrolling or expanding posts while translation is enabled picks up newly visible text. Original view stops new automatic requests.
+- A reader can look up a word or short phrase without losing the original selection or annotation tools.
 - A user can watch a captioned English YouTube video with in-player Chinese support.
 - Bilingual translation has one predictable On / Off state, and player subtitle typography and position are adjustable without permanently covering the video.
 - A user can inspect and search the complete transcript without losing playback position.

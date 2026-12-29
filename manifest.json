@@ -3,7 +3,7 @@
   "name": "Readnote Atlas",
   "version": "0.4.1",
   "minimum_chrome_version": "116",
-  "description": "Read English articles and videos with bilingual context, highlights, transcripts, and a personal knowledge base.",
+  "description": "Read X and articles in English and Chinese, look up words in context, and save timestamped notes from YouTube.",
   "permissions": ["sidePanel", "storage", "tabs", "scripting"],
   "host_permissions": [
     "https://www.youtube.com/*",

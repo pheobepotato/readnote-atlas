@@ -61,6 +61,7 @@ public_allowlist=(
   "prompts/translation.md"
   "README.md"
   "README.zh-CN.md"
+  "docs/images/x-reading.png"
   "ACKNOWLEDGEMENTS.md"
   "PRODUCT.md"
   "PRIVACY.md"
