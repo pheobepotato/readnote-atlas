@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My usage · Readnote Atlas</title>
+  <link rel="stylesheet" href="usage.css">
+  <script defer src="usage.js"></script>
+  <script defer src="usage-report.js"></script>
+</head>
+<body>
+<header><nav><div class="brand"><img src="icons/icon48.png" alt="" width="27" height="27">Readnote Atlas</div>
+  <a href="options.html">Settings</a></nav></header>
+<main>
+  <div class="row heading">
+    <div><div class="kicker">Private report</div><h1>My usage</h1></div>
+    <select id="period" aria-label="Reporting period">
+      <option value="1">Today</option><option value="7">Last 7 days</option>
+      <option value="14" selected>Last 14 days</option><option value="30">Last 30 days</option>
+      <option value="90">Last 90 days</option>
+    </select>
+  </div>
+  <section class="privacy row">
+    <div><strong id="status">Checking local storage…</strong>
+      <p>Daily totals by version stay in this Chrome profile. Rolling 90-day window. No URLs, reading content, search terms or keys.</p>
+    </div>
+    <button id="toggle" disabled>Enable tracking</button>
+  </section>
+  <p id="notice" role="status"></p>
+  <section class="summary card">
+    <div class="metrics">
+      <div>Active days<strong id="days"></strong></div>
+      <div>Actions<strong id="actions"></strong></div>
+      <div>Features used<strong id="features"></strong></div>
+      <div>Failed requests<strong id="errors"></strong></div>
+    </div>
+    <div id="bars" aria-label="Daily actions"></div>
+    <div class="row axis"><span id="from"></span><span>Actions per day</span><span id="to"></span></div>
+    <p id="summary"></p>
+  </section>
+  <div class="grid">
+    <section class="card"><div class="row"><h2>Feature use</h2>
+      <select id="sort" aria-label="Rank by"><option value="n">By actions</option><option value="days">By days</option></select></div>
+      <p>Deliberate actions only. Active days include at least one action.</p>
+      <div id="ranking"></div>
+      <details><summary id="unusedLabel"></summary><p>Some tools may not have been relevant yet. Check the time window before drawing conclusions.</p><ul id="unused"></ul></details>
+    </section>
+    <div class="side">
+      <section class="card"><h2>Reading &amp; viewing</h2><p>Automatic activity and reading signals, counted separately.</p><div id="signals"></div></section>
+      <section class="card"><div class="row"><h2>Flag a problem</h2><select id="area" aria-label="Where did it happen?"><option value="x">X</option><option value="web">Web</option><option value="video">YouTube</option></select></div><p>Add one local tally for something the extension could not detect.</p>
+        <div id="flags"></div>
+        <small id="flagNote"></small>
+      </section>
+    </div>
+  </div>
+  <section class="card reliability">
+    <h2>Request health</h2>
+    <p>Includes automatic work. Slow means at least 6 seconds. Cancelled attempts are excluded from failure rates.</p>
+    <div id="requests"></div>
+  </section>
+  <details class="method"><summary>How to read this report</summary>
+    <p>Counts begin when enabled. Paused days and days without activity may look alike. A feature used on many different days is a better sign of a habit than a burst of clicks.</p>
+    <p>X counts a translation once per appearance after 1.5 seconds in view. Hovering for 0.7 seconds is a rough signal of comparison. Selecting a word can trigger an automatic lookup. These signals cannot prove that you read the text.</p>
+    <p>Playback uses visible YouTube tab time. Caption time estimates how long completed Chinese cues appeared during playback. Search counts after a pause in typing. Opening the panel and explicitly choosing a tab are separate actions. Overview and Transcript can also open automatically. Their time-in-view counts include those automatic views. Saved marks count additions. Video saves count attempts.</p>
+    <p>Request health covers extension messages, including caption batches and panel requests. Some requests use cached results. It does not measure API bills or every background task. Errors are grouped by likely cause. A successful request may still produce a poor translation.</p>
+  </details>
+  <footer class="row"><small id="version"></small><div><button id="export">Export JSON</button><button id="clear">Clear report</button></div></footer>
+</main>
+</body>
+</html>

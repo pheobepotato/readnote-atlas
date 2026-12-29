@@ -5,6 +5,12 @@
  * rendering results, and export features.
  */
 
+function countUsage(id, ms) {
+  try {
+    if (chrome.runtime?.id) void chrome.runtime.sendMessage({action: "usageEvent", id, ms}).catch(() => {});
+  } catch { /* The extension may have been reloaded. */ }
+}
+
 const DEBUG = false;
 const debugLog = (...args) => {
   if (DEBUG) console.log(...args);
@@ -148,6 +154,7 @@ function groupTranscriptEntries(entries, limits = TRANSCRIPT_SEGMENT_LIMITS) {
 document.addEventListener("DOMContentLoaded", async () => {
   setTranscriptModeButtons("bilingual");
   setupEventListeners();
+  countUsage("panel");
   await evictOldCacheEntries(20);
 
   const configStatus = await chrome.runtime.sendMessage({
@@ -308,7 +315,7 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
 function setupEventListeners() {
   // Tab switching
   document.querySelectorAll(".tab").forEach((tab) => {
-    tab.addEventListener("click", () => switchTab(tab.dataset.tab));
+    tab.addEventListener("click", () => { countUsage(tab.dataset.tab); switchTab(tab.dataset.tab); });
   });
 
   document.getElementById("captionFile").addEventListener("change", async event => {
@@ -333,6 +340,7 @@ function setupEventListeners() {
   // Error retry
   document.getElementById("errorBtn").addEventListener("click", () => {
     if (currentVideoId) {
+      countUsage("retryVideo");
       startDigest(currentVideoId, currentVideoUrl);
     }
   });
@@ -343,10 +351,10 @@ function setupEventListeners() {
   // Transcript actions
   document
     .getElementById("copyTranscriptBtn")
-    ?.addEventListener("click", copyTranscript);
+    ?.addEventListener("click", () => { countUsage("copy"); copyTranscript(); });
   document
     .getElementById("exportTranscriptBtn")
-    ?.addEventListener("click", exportTranscript);
+    ?.addEventListener("click", () => { countUsage("download"); exportTranscript(); });
   document.querySelectorAll(".transcript-mode-btn").forEach((button) => {
     button.addEventListener("click", () => {
       handleDisplayLanguageModeChange(button.dataset.transcriptMode);
@@ -363,6 +371,7 @@ function setupEventListeners() {
   document
     .getElementById("followPlaybackBtn")
     ?.addEventListener("click", () => {
+      countUsage("follow");
       autoScrollEnabled = true;
       document.getElementById("followPlaybackBtn").style.display = "none";
       // Jump straight back to the line currently being spoken. We scroll
@@ -836,6 +845,7 @@ function seekFromTranscriptEntryClick(event, seconds) {
     return;
   }
 
+  countUsage("seek");
   seekTo(seconds);
 }
 
@@ -1104,7 +1114,12 @@ function setupTranscriptSearch() {
   const next = document.getElementById("transcriptSearchNextBtn");
   if (!input) return;
 
-  input.addEventListener("input", () => refreshTranscriptSearch());
+  let searchTimer;
+  input.addEventListener("input", () => {
+    refreshTranscriptSearch();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { if (input.value.trim()) countUsage("search"); }, 800);
+  });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
@@ -1219,7 +1234,16 @@ function showError(title, message) {
 // TAB SWITCHING
 // ============================================================
 
+let panelExposureTimer;
 function switchTab(tabName) {
+  clearTimeout(panelExposureTimer);
+  if (tabName === "overview" || tabName === "transcript") {
+    panelExposureTimer = setTimeout(() => {
+      const active = document.querySelector('.tab-panel.active');
+      if (document.visibilityState === "visible" && active?.dataset.panel === tabName && active.getClientRects().length)
+        countUsage(tabName + "Seen");
+    }, 3000);
+  }
   // Capture the transcript position before another tab reuses the same scroll
   // area. Scrolling Overview or Notes must not replace this value.
   if (tabName !== "transcript" && transcriptTabIsActive()) {
@@ -1414,6 +1438,7 @@ async function seekTo(seconds) {
  *   new tab at the right timestamp instead.
  */
 function playNote(note) {
+  countUsage("replay");
   if (note.videoId && note.videoId === currentVideoId) {
     seekTo(note.timestampSeconds);
   } else {
@@ -2010,6 +2035,7 @@ function renderLibrary(items) {
       <button class="library-open" type="button" aria-label="Continue watching ${escapeHtml(item.title)}">Continue</button>
     `;
     card.querySelector(".library-open").addEventListener("click", async () => {
+      countUsage("libraryPlay");
       const separator = item.url.includes("?") ? "&" : "?";
       const url = `${item.url}${separator}t=${Math.floor(item.lastPosition)}s`;
       if (youtubeTabId) await chrome.tabs.update(youtubeTabId, { url });
@@ -2674,6 +2700,7 @@ function updateTranslatedRow(segment, index, alignedItem, generation) {
     retry.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
+      countUsage("retryVideo");
       retryTranslationSegment(index, generation);
     });
   }

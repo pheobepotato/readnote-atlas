@@ -52,6 +52,11 @@ public_allowlist=(
   "options.html"
   "options.css"
   "options.js"
+  "usage.js"
+  "usage-worker.js"
+  "usage.html"
+  "usage-report.js"
+  "usage.css"
   "icons/icon16.png"
   "icons/icon48.png"
   "icons/icon128.png"
@@ -82,6 +87,11 @@ public_allowlist=(
 )
 
 required_public_files=(
+  "usage.js"
+  "usage-worker.js"
+  "usage.html"
+  "usage-report.js"
+  "usage.css"
   "scripts/whisper-captions.mjs"
   "scripts/desktop-captions/run.mjs"
   "scripts/desktop-captions/build-state.mjs"

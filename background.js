@@ -16,6 +16,7 @@
 importScripts("settings.js", "transcript.js", "knowledge.js", "library.js");
 importScripts("desktop-captions-background.js");
 importScripts("youtube-captions.js");
+importScripts("usage.js", "usage-worker.js");
 
 const DEBUG = false;
 const AI_PROVIDER_IDLE_TIMEOUT_MS = 50_000;
@@ -478,6 +479,7 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
  * This is like a switchboard — different "actions" trigger different handlers.
  */
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (globalThis.AtlasUsageWorker) sendResponse = AtlasUsageWorker.observe(message, sender, sendResponse);
   // We need to return true to indicate we'll respond asynchronously
   if (message.action === "importCaptions" && sender.url === chrome.runtime.getURL("sidepanel.html")) {
     importCaptions(message.videoId, message.text)
@@ -1548,7 +1550,7 @@ async function syncNoteToKnowledgeBase(note) {
 }
 
 async function companionPost(path, body, timeoutMs = 10_000, controller = new AbortController()) {
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const timeoutId = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), timeoutMs);
   try {
     const response = await fetch(`${COMPANION_URL}${path}`, {
       method: "POST",

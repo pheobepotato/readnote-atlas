@@ -123,3 +123,7 @@ footer { margin-top: 28px; color: var(--muted); font-size: 12px; }
 .field[hidden] { display: none; }
 .field .transcript-fallback { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .transcript-fallback input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: #0969da; }
+
+.usage-link { justify-self: end; color: var(--accent); font-weight: 600; text-decoration: none; }
+.usage-link:hover { text-decoration: underline; }
+@media (max-width: 510px) { .topbar .wordmark { display: none; } .topbar .usage-link { grid-column: 3; white-space: nowrap; } }

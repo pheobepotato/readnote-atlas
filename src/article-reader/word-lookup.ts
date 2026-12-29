@@ -1,3 +1,4 @@
+import { countUse } from "./usage";
 import type { RectLike } from "./positioning";
 import { canTranslateX, isXReadingText, onX } from "./x-reader";
 
@@ -83,6 +84,7 @@ export function mountLookup(toolbar: HTMLElement, rect: RectLike, selection: Loo
     definition.setAttribute("aria-busy", "true");
     definition.textContent = "Looking up…";
     position();
+    countUse(onX ? (automatic && action.textContent !== "Retry" ? "xAuto" : "xLookup") : "webLookup");
     const value = await lookup(selection, request);
     if (!toolbar.isConnected) return;
     definition.setAttribute("aria-busy", "false");

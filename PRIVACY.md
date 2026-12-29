@@ -1,8 +1,8 @@
 # Privacy
 
-Updated: December 21, 2026
+Updated: December 29, 2026
 
-Readnote Atlas is a local-first, bring-your-own-key Chrome extension. It has no Readnote Atlas account, developer-operated cloud backend, analytics, advertising, or telemetry.
+Readnote Atlas is a local-first, bring-your-own-key Chrome extension. It has no Readnote Atlas account, developer-operated cloud backend, advertising, or remote analytics.
 
 ## Data handled locally
 
@@ -15,6 +15,12 @@ The extension runs its article reading layer on HTTP and HTTPS pages so it can t
 On X and Twitter, turning on translation also covers newly loaded posts, replies, quotes, profile bios and article paragraphs near the viewport as you scroll or navigate within the same tab. Toggle it off to stop new requests. The local X cache shares up to 500 translated segments across these views. Requests include the page URL and title with the text for translation.
 
 Selecting one English word in X reading content while bilingual mode is enabled automatically requests a lookup. In original view or other articles, use **Look up** explicitly. The companion receives the selected term and a short excerpt from the surrounding sentence for the configured provider. These requests omit the URL and page title. Up to 100 lookup results are kept in memory for that tab until the page reloads or closes.
+
+## Optional personal usage report
+
+**My usage** is off by default. If you enable it, Atlas stores daily totals by local calendar date and extension version in one Chrome local storage entry. These include feature actions, approximate playback and translated-caption time, reading signals such as hovering over a translation, slow and failed extension requests by broad category, and problem types you flag manually. Reasons are reduced to fixed categories before storage. No individual event history, precise event times, page addresses, titles, video IDs, selected words, queries, note text, raw errors, keys or user identifiers enter this report.
+
+The report does not scan old notes, history or caches. No report data is sent to the developer, local companion or AI services. It does not change which content the translation features send to your configured providers. The report skips events from incognito tabs. Opening it or recording new activity drops days outside the most recent 90 local calendar days. Pausing stops new totals and keeps previous ones. **Clear report** deletes these totals across every period without touching reading data. **Export JSON** saves only the selected period's aggregates and labels to a file you control. Delete exported files separately.
 
 ## Local companion
 

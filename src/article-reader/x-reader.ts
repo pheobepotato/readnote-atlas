@@ -1,3 +1,4 @@
+import { countUse, forgetTranslation } from "./usage";
 import type { PageTranslationBlock } from "./translation-dom";
 import { translationBlockKey } from "./translation";
 
@@ -147,11 +148,19 @@ function prepare(root: HTMLElement): Group {
       const { range } = lines[index];
       const previous = blocks[index - 1]?.element;
       if (previous && range.intersectsNode(previous)) range.setStartAfter(previous);
+      let dwell: number | undefined;
+      const stopDwell = () => window.clearTimeout(dwell);
+      undo.push(stopDwell);
       element.addEventListener("pointerenter", () => {
+        if (!element.matches(".rk-translation-pending, .rk-translation-error")) {
+          dwell = window.setTimeout(() => {
+            if (element.isConnected && document.visibilityState === "visible") countUse("xHover");
+          }, 700);
+        }
         focused = element;
         CSS.highlights.set(focusName, new Highlight(range));
       });
-      element.addEventListener("pointerleave", () => clearFocus(element));
+      element.addEventListener("pointerleave", () => { stopDwell(); clearFocus(element); });
     });
   }
   return {
@@ -159,6 +168,7 @@ function prepare(root: HTMLElement): Group {
     dispose() {
       blocks.forEach(({ element }) => {
         clearFocus(element);
+        forgetTranslation(element);
         element.remove();
       });
       undo.reverse().forEach(restore => restore());

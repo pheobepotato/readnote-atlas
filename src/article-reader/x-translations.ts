@@ -1,3 +1,4 @@
+import { countUse, observeTranslation } from "./usage";
 import { runExtensionTask } from "../shared/extension-lifecycle";
 import { listTranslations, saveTranslations } from "../shared/storage";
 import { createTranslationRecord, isUsableTranslationText, type TranslationBlock } from "./translation";
@@ -18,6 +19,7 @@ function render(slot: HTMLElement, text: string, state?: "pending" | "error", re
   slot.classList.toggle("rk-translation-pending", state === "pending");
   slot.classList.toggle("rk-translation-error", state === "error");
   slot.textContent = text;
+  if (!state) observeTranslation(slot);
   if (!retry) return;
   const button = document.createElement("button");
   button.type = "button";
@@ -27,6 +29,7 @@ function render(slot: HTMLElement, text: string, state?: "pending" | "error", re
   button.addEventListener("click", event => {
     event.preventDefault();
     event.stopPropagation();
+    countUse("retryX");
     retry();
   });
   slot.append(button);
@@ -74,6 +77,7 @@ export class XTranslations {
     for (const {key, text, element} of collectXBlocks(retry)) {
       const cached = this.cache.get(key);
       if (cached) {
+        countUse("xCache");
         render(element, cached);
         continue;
       }

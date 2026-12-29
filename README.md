@@ -114,6 +114,12 @@ For a Git checkout, run `git pull --ff-only`, `npm ci` and `npm run check`. For 
 
 </details>
 
+## Personal usage report
+
+Choose **My usage** from the page translation menu or the top of Settings. Select **Enable tracking** to start a local report. This is off by default. Rank actions by count or days used, review features with no activity, and check which requests were slow or failed. Reading signals such as automatic word lookup and time with translated captions are separate from clicks. Use **Flag a problem** for a bad translation or a layout issue the tool cannot detect.
+
+Daily totals stay in Chrome in a rolling 90-day window. Pause or clear them anytime, or export a selected period as JSON. Nothing is sent to the developer. [What is counted](PRIVACY.md#optional-personal-usage-report)
+
 ## Why I built it
 
 When a long post ends with a wall of translated text, I lose my place. A bookmark for a whole interview leaves me searching for the minute that mattered. I built Atlas so I could check a sentence and come back to the part that made me stop.

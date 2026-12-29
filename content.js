@@ -13,6 +13,12 @@
  * reading the page and making small visual changes.
  */
 
+function countUsage(id, ms) {
+  try {
+    if (chrome.runtime?.id) void chrome.runtime.sendMessage({action: "usageEvent", id, ms}).catch(() => {});
+  } catch { /* The extension may have been reloaded. */ }
+}
+
 const DEBUG = false;
 const debugLog = (...args) => {
   if (DEBUG) console.log(...args);
@@ -599,7 +605,7 @@ function injectReadnoteSubtitleOverlay(player) {
   floatButton.hidden = readnoteDesktopCaptionOwner || !window.documentPictureInPicture?.requestWindow;
   floatButton.addEventListener("click", event => {
     event.stopPropagation();
-    if (readnoteSubtitleMode === "bilingual") void openReadnoteBackgroundCaptions();
+    if (readnoteSubtitleMode === "bilingual") { countUsage("float"); void openReadnoteBackgroundCaptions(); }
   });
   root.querySelector("[data-controls-toggle]").addEventListener("click", (event) => {
     event.preventDefault();
@@ -626,6 +632,7 @@ function injectReadnoteSubtitleOverlay(player) {
     button.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
+      countUsage("captionSize");
       updateReadnoteSubtitleStyle(button.dataset.styleAction);
     });
   });
@@ -1788,6 +1795,12 @@ function watchHistoryTick() {
     tracker.video.readyState >= 2
   ) {
     tracker.pendingSeconds += elapsed;
+    tracker.usageSeconds += elapsed;
+    if (readnoteSubtitleMode === "bilingual" && readnoteSubtitleActiveId &&
+        readnoteSubtitleRoot?.isConnected && readnoteSubtitleVideo === tracker.video &&
+        readnoteSubtitleRoot.querySelector(".rn-subtitle-zh:not(.is-pending)")?.textContent) {
+      tracker.bilingualSeconds += elapsed;
+    }
   }
   if (tracker.pendingSeconds >= WATCH_HISTORY_FLUSH_SECONDS) {
     void flushWatchHistoryProgress();
@@ -1799,6 +1812,10 @@ async function flushWatchHistoryProgress() {
   if (!tracker || tracker.pendingSeconds < 0.25) return;
   const watchedSeconds = tracker.pendingSeconds;
   tracker.pendingSeconds = 0;
+  if (tracker.usageSeconds) countUsage("watch", tracker.usageSeconds * 1000);
+  tracker.usageSeconds = 0;
+  if (tracker.bilingualSeconds) countUsage("bilingual", tracker.bilingualSeconds * 1000);
+  tracker.bilingualSeconds = 0;
   const trackerVideoId = tracker.videoId;
   try {
     const result = await chrome.runtime.sendMessage({
@@ -1840,6 +1857,8 @@ function setupWatchHistoryTracking() {
     video,
     metadata: currentWatchHistoryMetadata(videoId, video),
     pendingSeconds: 0,
+    usageSeconds: 0,
+    bilingualSeconds: 0,
     lastTick: performance.now(),
   };
   clearInterval(watchHistoryTimer);

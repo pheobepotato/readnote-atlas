@@ -380,6 +380,38 @@
 		return translation;
 	}
 	//#endregion
+	//#region src/article-reader/usage.ts
+	function countUse(id) {
+		try {
+			if (chrome.runtime?.id) chrome.runtime.sendMessage({
+				action: "usageEvent",
+				id
+			}).catch(() => {});
+		} catch {}
+	}
+	var pending = /* @__PURE__ */ new Map();
+	var observer$1 = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver((entries) => {
+		for (const entry of entries) {
+			const element = entry.target;
+			clearTimeout(pending.get(element));
+			pending.delete(element);
+			if (!entry.isIntersecting) continue;
+			pending.set(element, window.setTimeout(() => {
+				pending.delete(element);
+				if (element.isConnected && document.visibilityState === "visible") countUse("xSeen");
+				observer$1?.unobserve(element);
+			}, 1500));
+		}
+	});
+	function observeTranslation(element) {
+		observer$1?.observe(element);
+	}
+	function forgetTranslation(element) {
+		observer$1?.unobserve(element);
+		clearTimeout(pending.get(element));
+		pending.delete(element);
+	}
+	//#endregion
 	//#region src/article-reader/x-reader.ts
 	var onX = /(^|\.)(x|twitter)\.com$/.test(location.hostname);
 	var xCacheId = "x-reading-v1";
@@ -541,17 +573,27 @@
 			const { range } = lines[index];
 			const previous = blocks[index - 1]?.element;
 			if (previous && range.intersectsNode(previous)) range.setStartAfter(previous);
+			let dwell;
+			const stopDwell = () => window.clearTimeout(dwell);
+			undo.push(stopDwell);
 			element.addEventListener("pointerenter", () => {
+				if (!element.matches(".rk-translation-pending, .rk-translation-error")) dwell = window.setTimeout(() => {
+					if (element.isConnected && document.visibilityState === "visible") countUse("xHover");
+				}, 700);
 				focused = element;
 				CSS.highlights.set(focusName, new Highlight(range));
 			});
-			element.addEventListener("pointerleave", () => clearFocus(element));
+			element.addEventListener("pointerleave", () => {
+				stopDwell();
+				clearFocus(element);
+			});
 		});
 		return {
 			blocks,
 			dispose() {
 				blocks.forEach(({ element }) => {
 					clearFocus(element);
+					forgetTranslation(element);
 					element.remove();
 				});
 				undo.reverse().forEach((restore) => restore());
@@ -667,6 +709,7 @@
 		slot.classList.toggle("rk-translation-pending", state === "pending");
 		slot.classList.toggle("rk-translation-error", state === "error");
 		slot.textContent = text;
+		if (!state) observeTranslation(slot);
 		if (!retry) return;
 		const button = document.createElement("button");
 		button.type = "button";
@@ -676,6 +719,7 @@
 		button.addEventListener("click", (event) => {
 			event.preventDefault();
 			event.stopPropagation();
+			countUse("retryX");
 			retry();
 		});
 		slot.append(button);
@@ -720,6 +764,7 @@
 			for (const { key, text, element } of collectXBlocks(retry)) {
 				const cached = this.cache.get(key);
 				if (cached) {
+					countUse("xCache");
 					render(element, cached);
 					continue;
 				}
@@ -897,6 +942,7 @@
 			definition.setAttribute("aria-busy", "true");
 			definition.textContent = "Looking up…";
 			position();
+			countUse(onX ? automatic && action.textContent !== "Retry" ? "xAuto" : "xLookup" : "webLookup");
 			const value = await lookup(selection, request);
 			if (!toolbar.isConnected) return;
 			definition.setAttribute("aria-busy", "false");
@@ -1275,6 +1321,7 @@
 		const draft = await buildAnnotation();
 		if (!draft) return null;
 		const saved = await saveOrDeleteAnnotation(toggleAnnotationStyle(await findStoredAnnotation(draft) ?? draft, style));
+		if (saved?.styles.includes(style)) countUse(style === "underline" || style === "wavy" ? "underline" : "highlight");
 		await rerenderCurrentAnnotations();
 		resetPendingSelection();
 		return saved;
@@ -1374,6 +1421,7 @@
 						updatedAt: (/* @__PURE__ */ new Date()).toISOString()
 					});
 				}
+				if (textarea.value.trim()) countUse("annotation");
 				pendingNoteDraft = null;
 				await rerenderCurrentAnnotations();
 				resetPendingSelection();
@@ -1414,6 +1462,7 @@
 			url: currentSource.url
 		});
 		await saveExcerpt(excerpt);
+		countUse("excerpt");
 		const syncStatus = await syncExcerpt(excerpt);
 		showToast(syncStatus === "synced" ? "Synced" : syncStatus === "obsidian_only" ? "Obsidian synced" : "Saved");
 		resetPendingSelection();
@@ -1534,6 +1583,8 @@
 		} else runExtensionTask(translatePage);
 	}
 	function translatePage() {
+		if (!translationsVisible) countUse(onX ? "xRead" : "webRead");
+		else countUse("retryMenu");
 		setTranslationsVisible(true);
 		if (onX) {
 			xTranslations ??= new XTranslations(async (text, signal) => (await requestTranslations([text], void 0, signal))?.[0], updateTranslationControls);
@@ -1659,7 +1710,12 @@
 			const open = actions.classList.toggle("is-open");
 			tools.setAttribute("aria-expanded", String(open));
 		});
-		menu.append(translate, clearAll);
+		const usage = button("rk-usage", "Local activity and diagnostics", "My usage");
+		usage.addEventListener("click", (event) => {
+			closePageActionsMenu();
+			if (event.isTrusted) runExtensionTask(() => chrome.runtime.sendMessage({ action: "openUsage" }));
+		});
+		menu.append(translate, usage, clearAll);
 		const launcher = document.createElement("div");
 		launcher.className = "rk-launcher";
 		launcher.append(toggle, tools);

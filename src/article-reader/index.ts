@@ -30,6 +30,7 @@ import {
 } from "./translation";
 import { collectPageTranslationBlocks, ensureTranslationElement, translationElement } from "./translation-dom";
 import { onX, canTranslateX } from "./x-reader";
+import { countUse } from "./usage";
 import { XTranslations } from "./x-translations";
 import { mountLookup, selectedTerm } from "./word-lookup";
 
@@ -484,6 +485,7 @@ async function toggleStyleForSelection(style: AnnotationStyle): Promise<Annotati
   const existing = await findStoredAnnotation(draft);
   const next = toggleAnnotationStyle(existing ?? draft, style);
   const saved = await saveOrDeleteAnnotation(next);
+  if (saved?.styles.includes(style)) countUse(style === "underline" || style === "wavy" ? "underline" : "highlight");
   await rerenderCurrentAnnotations();
   resetPendingSelection();
   return saved;
@@ -613,6 +615,7 @@ async function showNoteEditor(annotation: AnnotationRecord | null, rect: RectLik
           });
         }
       }
+      if (textarea.value.trim()) countUse("annotation");
       pendingNoteDraft = null;
       await rerenderCurrentAnnotations();
       resetPendingSelection();
@@ -670,6 +673,7 @@ async function saveExcerptFromSelection(): Promise<void> {
     url: currentSource.url
   });
   await saveExcerpt(excerpt);
+  countUse("excerpt");
   const syncStatus = await syncExcerpt(excerpt);
   showToast(syncStatus === "synced" ? "Synced" : syncStatus === "obsidian_only" ? "Obsidian synced" : "Saved");
   resetPendingSelection();
@@ -797,6 +801,8 @@ function togglePageTranslation(): void {
 }
 
 function translatePage(): Promise<void> {
+  if (!translationsVisible) countUse(onX ? "xRead" : "webRead");
+  else countUse("retryMenu");
   setTranslationsVisible(true);
   if (onX) {
     xTranslations ??= new XTranslations(
@@ -967,7 +973,12 @@ function injectPageActions(): void {
     const open = actions.classList.toggle("is-open");
     tools.setAttribute("aria-expanded", String(open));
   });
-  menu.append(translate, clearAll);
+  const usage = button("rk-usage", "Local activity and diagnostics", "My usage");
+  usage.addEventListener("click", event => {
+    closePageActionsMenu();
+    if (event.isTrusted) runExtensionTask(() => chrome.runtime.sendMessage({ action: "openUsage" }));
+  });
+  menu.append(translate, usage, clearAll);
   const launcher = document.createElement("div");
   launcher.className = "rk-launcher";
   launcher.append(toggle, tools);
