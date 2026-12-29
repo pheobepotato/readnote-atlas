@@ -31,9 +31,19 @@ Keep API keys out of source files, logs, screenshots, and commits. Do not change
 
 If the agent cannot control my Chrome window, it should finish the local build and give me the one remaining Chrome step: open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select the folder containing `manifest.json`.
 
-The faint **T** launcher sits along the right edge in the lower half of the page. Click **T** to translate; **…** means translation is running, and **✓** means translations are shown. Click again for original-only reading: highlights, notes and translation cache stay saved. Use the adjacent **⋯** menu to retry missing translations or explicitly delete this page’s annotations. The surrounding space stays clickable.
+Click the translation icon on the right edge to switch between bilingual and original views. Blue means on, and a pulsing dot indicates work in progress. Hover or focus the control to reveal the menu arrow for retries and annotation management. Your highlights, notes and translation cache stay saved.
 
 ## What I can do
+
+### Read on X
+
+Click the translation icon to pair English with Chinese in posts, quotes, replies, bios and articles. Long paragraphs split at sentence boundaries. Hover over Chinese to highlight the corresponding English. Clamped posts keep the native Show more control, with translations below the preview.
+
+While enabled, Atlas translates new reading content in and near the viewport as you scroll. It skips account labels, engagement counts, editors and direct messages. Click the icon again to stop and restore the originals. Use the menu’s **Retry translation** for missing lines. This uses the same companion and provider as articles and can incur provider charges.
+
+### Look up words
+
+In bilingual mode on X, double-click or select an English word to see its pronunciation, part of speech and Chinese meaning in context. In original view or on regular articles, select a word and click **Look up**. The same action works for phrases up to five words. Press Escape or click outside to dismiss. Restart an older companion to enable full dictionary results.
 
 ### Read
 

@@ -167,13 +167,13 @@
 		await setValue(EXCERPTS_KEY, [...(await getValue(EXCERPTS_KEY) ?? []).filter((item) => item.id !== excerpt.id), excerpt].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
 		return excerpt;
 	}
-	async function saveTranslations(sourceId, translations) {
+	async function saveTranslations(sourceId, translations, limit) {
 		const key = translationsKey(sourceId);
 		const existing = await getValue(key) ?? [];
 		const byHash = /* @__PURE__ */ new Map();
 		for (const translation of existing) byHash.set(translation.textHash, translation);
 		for (const translation of translations) byHash.set(translation.textHash, translation);
-		const next = Array.from(byHash.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+		const next = Array.from(byHash.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(limit ? -limit : 0);
 		await setValue(key, next);
 		return next;
 	}
@@ -317,27 +317,13 @@
 		"[role=\"dialog\"]"
 	].join(", ");
 	var blockTags = "h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,dt,dd,td,th,caption,div,section,article,main,header,aside,[role=\"heading\"],[role=\"paragraph\"],[role=\"listitem\"]";
-	var xParagraph = ".public-DraftStyleDefault-block, [data-block=\"true\"], [data-testid=\"tweetText\"], [role=\"paragraph\"], p";
-	var xControls = [
-		"[role=\"button\"]",
-		"a[href*=\"/status/\"][href*=\"/analytics\"]",
-		"[role=\"group\"]:has(button, [role=\"button\"], a[href*=\"/analytics\"])"
-	].join(", ");
 	/** Assign each visible text node to one block, rather than guessing from text length. */
 	function collectPageTranslationBlocks(sourceId) {
 		if (!document.body) return [];
 		const parts = /* @__PURE__ */ new Map();
 		const view = document.defaultView;
-		const onX = /(^|\.)(x|twitter)\.com$/.test(document.location.hostname);
-		const skip = onX ? excluded + ", " + xControls : excluded;
-		function isInlineWrapper(element, owner) {
-			if (!onX || element.tagName !== "DIV" || element.matches(xParagraph)) return false;
-			if (owner.matches(xParagraph) || element.closest("a, [role=\"link\"]")) return true;
-			const display = view?.getComputedStyle(element).display;
-			return display === "contents" || Boolean(display?.startsWith("inline"));
-		}
 		function visit(element, owner) {
-			if (element.matches(skip)) return;
+			if (element.matches(excluded)) return;
 			if (element.matches("header, aside") && !element.closest("article, main, [role=\"main\"]")) return;
 			const style = view?.getComputedStyle(element);
 			if (style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return;
@@ -348,7 +334,7 @@
 			} else if (node instanceof HTMLElement) {
 				if (node.matches("br")) parts.get(owner)?.push("\n");
 				else {
-					const block = node.matches(blockTags) && !isInlineWrapper(node, owner);
+					const block = node.matches(blockTags);
 					const separates = block || node.matches("ul,ol,dl,table,tr");
 					const wrapped = node.matches("p") && owner.matches("li, [role=\"listitem\"]");
 					if (separates) parts.get(owner)?.push("\n");
@@ -392,6 +378,381 @@
 		if (element.matches(containedTranslation)) element.insertBefore(translation, element.querySelector(":scope > ul, :scope > ol"));
 		else element.after(translation);
 		return translation;
+	}
+	//#endregion
+	//#region src/article-reader/x-reader.ts
+	var onX = /(^|\.)(x|twitter)\.com$/.test(location.hostname);
+	var xCacheId = "x-reading-v1";
+	var roots = [
+		"[data-testid=\"tweetText\"]",
+		"[data-testid=\"twitter-article-title\"]",
+		"[data-testid=\"UserDescription\"]",
+		".public-DraftStyleDefault-block, [data-block=\"true\"]",
+		`[data-testid="twitter-article-rich-text-view"] :is(p, li, blockquote, h1, h2, h3, h4, [role="paragraph"])`
+	].join(", ");
+	var skip = [
+		"nav",
+		"aside",
+		"footer",
+		"button",
+		"input",
+		"textarea",
+		"select",
+		"time",
+		"pre",
+		"code",
+		"script",
+		"style",
+		"svg",
+		"[hidden]",
+		"[inert]",
+		"[aria-hidden=\"true\"]",
+		"[role=\"button\"]",
+		"[role=\"navigation\"]",
+		"[role=\"menu\"]",
+		"[role=\"dialog\"]",
+		"[contenteditable]:not([contenteditable=\"false\"])",
+		"[data-testid=\"sidebarColumn\"]",
+		"[data-testid=\"User-Name\"]",
+		"[data-testid=\"tweet-text-show-more-link\"]",
+		".rk-translation",
+		".rk-note-bubble",
+		".rk-note-editor"
+	].join(", ");
+	function needsChinese(text) {
+		const prose = text.replace(/(?:https?:\/\/|www\.)\S+|[@#$][\p{L}\d_]+/gu, "");
+		const latin = prose.match(/\p{Script=Latin}/gu)?.length ?? 0;
+		const han = prose.match(/\p{Script=Han}/gu)?.length ?? 0;
+		return latin > 0 && latin > han * 2;
+	}
+	function paragraphs(root) {
+		const lines = [];
+		let text = "";
+		const spans = [];
+		function add(node, offset, end) {
+			if (end <= offset) return;
+			spans.push({
+				node,
+				start: text.length,
+				end: text.length + end - offset,
+				offset
+			});
+			text += node.data.slice(offset, end);
+		}
+		function finish(after, offset) {
+			let start = 0;
+			const emit = (end, anchor, position) => {
+				const line = text.slice(start, end).replace(/\s+/g, " ").trim();
+				const first = spans.find((span) => span.end > start);
+				const last = spans.find((span) => span.start < end && span.end >= end) ?? spans.at(-1);
+				if (first && last && needsChinese(line)) {
+					const range = document.createRange();
+					range.setStart(first.node, first.offset + Math.max(0, start - first.start));
+					range.setEnd(last.node, last.offset + Math.min(last.end, end) - last.start);
+					lines.push({
+						text: line,
+						range,
+						after: anchor,
+						offset: position
+					});
+				}
+				start = end;
+			};
+			if (text.length > 320) {
+				const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+				for (const { index } of sentences.segment(text)) {
+					if (index - start < 150 || text.length - index < 60) continue;
+					const span = spans.find((part) => part.start < index && part.end >= index);
+					if (!span || span.node.parentElement?.closest("a, .rk-annotation")) continue;
+					emit(index, span.node, span.offset + index - span.start);
+				}
+			}
+			emit(text.length, after, offset);
+			text = "";
+			spans.length = 0;
+		}
+		function read(node) {
+			if (node instanceof Text) {
+				let start = 0;
+				for (const match of node.data.matchAll(/\r\n?|\n/g)) {
+					add(node, start, match.index);
+					start = match.index + match[0].length;
+					finish(node, start);
+				}
+				add(node, start, node.length);
+			} else if (node instanceof HTMLElement) {
+				if (node !== root) {
+					if (node.matches(skip)) return;
+					const style = getComputedStyle(node);
+					if (style.display === "none" || style.visibility === "hidden") return;
+				}
+				if (node.matches("br")) finish(node);
+				else if (node.matches("img[alt]")) text += node.getAttribute("alt");
+				else node.childNodes.forEach(read);
+			}
+		}
+		read(root);
+		finish();
+		return lines;
+	}
+	var focusName = "rk-x-original";
+	var focused;
+	function clearFocus(slot) {
+		if (focused !== slot) return;
+		CSS.highlights.delete(focusName);
+		focused = void 0;
+	}
+	function prepare(root) {
+		const blocks = [];
+		const undo = [];
+		const style = getComputedStyle(root);
+		const clamp = parseInt(style.webkitLineClamp, 10) > 0;
+		const lines = paragraphs(root);
+		for (const { text, after, offset } of [...lines].reverse()) {
+			const slot = document.createElement("span");
+			slot.className = "rk-translation";
+			slot.dataset.rkX = "";
+			slot.hidden = true;
+			slot.lang = "zh-CN";
+			slot.dir = "ltr";
+			slot.translate = false;
+			blocks.unshift({
+				element: slot,
+				text,
+				key: translationBlockKey(xCacheId, text)
+			});
+			if (clamp) {
+				slot.style.color = style.color;
+				root.after(slot);
+			} else if (after?.parentElement && !after.parentElement.closest("a, .rk-annotation")) {
+				if (after instanceof Text && offset && offset < after.length) {
+					const tail = after.splitText(offset);
+					const prefix = after.data;
+					undo.push(() => {
+						if (after.nextSibling !== tail) return;
+						if (after.data === prefix) after.appendData(tail.data);
+						tail.remove();
+					});
+				}
+				after.parentElement.insertBefore(slot, after.nextSibling);
+			} else root.append(slot);
+		}
+		if (window.CSS?.highlights) blocks.forEach(({ element }, index) => {
+			const { range } = lines[index];
+			const previous = blocks[index - 1]?.element;
+			if (previous && range.intersectsNode(previous)) range.setStartAfter(previous);
+			element.addEventListener("pointerenter", () => {
+				focused = element;
+				CSS.highlights.set(focusName, new Highlight(range));
+			});
+			element.addEventListener("pointerleave", () => clearFocus(element));
+		});
+		return {
+			blocks,
+			dispose() {
+				blocks.forEach(({ element }) => {
+					clearFocus(element);
+					element.remove();
+				});
+				undo.reverse().forEach((restore) => restore());
+			}
+		};
+	}
+	var mounted = /* @__PURE__ */ new Map();
+	var observer;
+	var timer;
+	function observe() {
+		observer?.observe(document.body, {
+			childList: true,
+			subtree: true,
+			characterData: true,
+			attributeFilter: [
+				"style",
+				"hidden",
+				"aria-hidden"
+			]
+		});
+	}
+	function watchX(refresh) {
+		if (observer) return;
+		const schedule = () => {
+			if (timer !== void 0) return;
+			timer = window.setTimeout(() => {
+				timer = void 0;
+				refresh();
+			}, 160);
+		};
+		observer = new MutationObserver((changes) => {
+			const dirty = /* @__PURE__ */ new Set();
+			let changed = false;
+			for (const change of changes) {
+				const target = change.target instanceof Element ? change.target : change.target.parentElement;
+				if (!target || target.closest(".rk-translation, .rk-page-actions, .rk-toast")) continue;
+				const root = target.closest(roots);
+				if (root && (change.type !== "attributes" || root === target)) dirty.add(root);
+				for (const node of [...change.addedNodes, ...change.removedNodes]) if (node instanceof HTMLElement && (node.matches(roots) || node.querySelector(roots))) changed = true;
+			}
+			if (!changed && !dirty.size) return;
+			observer?.disconnect();
+			for (const [root, group] of mounted) if (!root.isConnected || dirty.has(root)) {
+				group.dispose();
+				mounted.delete(root);
+			}
+			observe();
+			schedule();
+		});
+		observe();
+		window.addEventListener("scroll", schedule, { passive: true });
+		window.addEventListener("resize", schedule);
+		return () => {
+			observer?.disconnect();
+			observer = void 0;
+			window.removeEventListener("scroll", schedule);
+			window.removeEventListener("resize", schedule);
+			window.clearTimeout(timer);
+			timer = void 0;
+			mounted.forEach((group) => group.dispose());
+			mounted.clear();
+		};
+	}
+	function canTranslateX() {
+		return !/^\/(messages|i\/chat|chat|compose)(\/|$)/.test(location.pathname);
+	}
+	function collectXBlocks(retry) {
+		if (!canTranslateX()) return [];
+		const visible = [];
+		const nearby = [];
+		let candidates = document.querySelectorAll(roots);
+		if (!candidates.length && /\/(status|i\/article)\//.test(location.pathname) && !document.querySelector("[data-testid=\"tweet\"]")) candidates = document.querySelectorAll("article:not([data-testid]) > :is(div,p,h1,h2,[role=\"paragraph\"])");
+		observer?.disconnect();
+		try {
+			for (const root of candidates) {
+				if (root.closest(skip) || root.querySelector(roots)) continue;
+				const rect = root.getBoundingClientRect();
+				if (rect.bottom < -100 || rect.top > innerHeight + 300) continue;
+				if (root.checkVisibility) {
+					if (!root.checkVisibility({ checkVisibilityCSS: true })) continue;
+				} else if (getComputedStyle(root).display === "none" || getComputedStyle(root).visibility === "hidden") continue;
+				let group = mounted.get(root);
+				if (!group) {
+					group = prepare(root);
+					mounted.set(root, group);
+				}
+				const queue = rect.top < innerHeight && rect.bottom >= 0 ? visible : nearby;
+				for (const block of group.blocks) if (!block.element.textContent || retry && block.element.classList.contains("rk-translation-error")) queue.push(block);
+			}
+		} finally {
+			observe();
+		}
+		return visible.concat(nearby);
+	}
+	function isXReadingText(element) {
+		return Boolean(element.closest(roots)) && !element.closest(skip);
+	}
+	//#endregion
+	//#region src/article-reader/word-lookup.ts
+	var cache = /* @__PURE__ */ new Map();
+	var word = /^[a-z]+(?:['’\u2010\u2011-][a-z]+)*$/i;
+	function selectedTerm(range, text, bilingual) {
+		const term = text.replace(/^[“‘"'(]+|[”’"').,;:!?]+$/g, "").trim();
+		const words = term.split(/\s+/);
+		if (term.length > 64 || words.length > 5 || !words.every((part) => word.test(part))) return null;
+		const node = range.startContainer;
+		const parent = node instanceof Element ? node : node.parentElement;
+		if (!parent || onX && (!canTranslateX() || !isXReadingText(parent))) return null;
+		if (parent.closest("input, textarea, [contenteditable]:not([contenteditable=\"false\"]), pre, code, .rk-translation, .rk-toolbar, .rk-note-editor, .rk-note-panel, .rk-page-actions")) return null;
+		let context = "";
+		if (node instanceof Text && node === range.endContainer) {
+			const start = range.startOffset;
+			const fragment = node.data.slice(Math.max(0, start - 140), range.endOffset + 140);
+			const index = Math.min(140, start);
+			context = new Intl.Segmenter("en", { granularity: "sentence" }).segment(fragment).containing(index)?.segment.trim() ?? "";
+		}
+		return {
+			term,
+			context,
+			automatic: onX && bilingual && words.length === 1
+		};
+	}
+	function lookup({ term, context }, request) {
+		const key = JSON.stringify([term, context]);
+		const known = cache.get(key);
+		if (known) return known;
+		const job = request([term], context).then((values) => values?.[0] ?? "").catch(() => "");
+		cache.set(key, job);
+		if (cache.size > 100) cache.delete(cache.keys().next().value);
+		job.then((result) => {
+			if (!result && cache.get(key) === job) cache.delete(key);
+		});
+		return job;
+	}
+	function part(tag, className, text) {
+		const element = document.createElement(tag);
+		element.className = className;
+		element.textContent = text;
+		return element;
+	}
+	function mountLookup(toolbar, rect, selection, request) {
+		const { term, automatic } = selection;
+		const card = part("div", "rk-lookup", "");
+		const header = part("div", "rk-lookup-header", "");
+		const title = part("strong", "rk-lookup-term", term);
+		const phonetic = part("span", "rk-lookup-ipa", "");
+		const action = part("button", "rk-lookup-action", "Look up");
+		action.type = "button";
+		const close = part("button", "rk-lookup-close", "×");
+		close.type = "button";
+		close.setAttribute("aria-label", "Close word lookup");
+		close.addEventListener("click", () => toolbar.remove());
+		const definition = part("div", "rk-lookup-definition", "");
+		definition.lang = "zh-CN";
+		definition.setAttribute("role", "status");
+		header.append(title, phonetic, action, close);
+		card.append(header, definition);
+		toolbar.prepend(card);
+		toolbar.classList.add("rk-with-lookup");
+		function position() {
+			const width = toolbar.offsetWidth;
+			const height = toolbar.offsetHeight;
+			const center = rect.left + rect.width / 2;
+			const above = rect.top - height - 10;
+			const top = above >= 8 ? above : Math.min(innerHeight - height - 8, rect.bottom + 10);
+			toolbar.style.left = Math.max(8, Math.min(innerWidth - width - 8, center - width / 2)) + "px";
+			toolbar.style.top = Math.max(8, top) + "px";
+		}
+		async function show() {
+			if (!toolbar.isConnected) return;
+			action.hidden = true;
+			definition.setAttribute("aria-busy", "true");
+			definition.textContent = "Looking up…";
+			position();
+			const value = await lookup(selection, request);
+			if (!toolbar.isConnected) return;
+			definition.setAttribute("aria-busy", "false");
+			definition.replaceChildren();
+			if (value) {
+				const fields = value.split("|").map((field) => field.trim());
+				if (fields.length === 3 && fields[2]) {
+					const [ipa, pos, meaning] = fields;
+					phonetic.textContent = ipa === "-" ? "" : ipa;
+					if (pos && pos !== "-") definition.append(part("span", "rk-lookup-pos", pos));
+					definition.append(meaning);
+				} else definition.textContent = value;
+			} else {
+				definition.textContent = "Lookup unavailable";
+				action.textContent = "Retry";
+				action.hidden = false;
+			}
+			position();
+		}
+		action.addEventListener("click", () => void show());
+		if (automatic) {
+			action.hidden = true;
+			definition.setAttribute("aria-busy", "true");
+			definition.textContent = "Looking up…";
+			window.setTimeout(() => void show(), 180);
+		}
+		position();
 	}
 	//#endregion
 	//#region src/article-reader/index.ts
@@ -640,9 +1001,12 @@
 			pendingAnnotationId = "";
 			return;
 		}
-		const rect = finalSelectionRect(selection.getRangeAt(0));
+		const range = selection.getRangeAt(0);
+		if ((range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement)?.closest("textarea, input, [contenteditable]:not([contenteditable=\"false\"])")) return;
+		const rect = finalSelectionRect(range);
 		if (!rect) return;
-		if (!Boolean(pendingAnnotationId && Date.now() < suppressSelectionToolbarUntil && text === pendingSelectionText)) pendingAnnotationId = "";
+		const isAnnotationClickSelection = Boolean(pendingAnnotationId && Date.now() < suppressSelectionToolbarUntil && text === pendingSelectionText);
+		if (!isAnnotationClickSelection) pendingAnnotationId = "";
 		pendingSelectionText = text;
 		pendingSelectionRect = rect;
 		toolbar = document.createElement("div");
@@ -689,7 +1053,9 @@
 		});
 		toolbar.append(save);
 		document.body.append(toolbar);
-		placeFloatingElement(toolbar, rect, {
+		const term = selectedTerm(range, text, translationsVisible && !isAnnotationClickSelection);
+		if (term) mountLookup(toolbar, rect, term, requestTranslations);
+		else placeFloatingElement(toolbar, rect, {
 			width: TOOLBAR_WIDTH,
 			height: TOOLBAR_HEIGHT
 		});
@@ -882,29 +1248,30 @@
 		resetPendingSelection();
 	}
 	function insertTranslationAfter(element, text) {
-		const translation = ensureTranslationElement(element);
+		const translation = onX ? element : ensureTranslationElement(element);
 		translation.hidden = !translationsVisible;
 		translation.textContent = text;
 		translation.classList.remove("rk-translation-pending", "rk-translation-error");
 	}
 	function markTranslationPending(element) {
-		const translation = ensureTranslationElement(element);
+		const translation = onX ? element : ensureTranslationElement(element);
 		translation.hidden = !translationsVisible;
 		translation.classList.remove("rk-translation-error");
 		translation.classList.add("rk-translation-pending");
-		translation.textContent = "Translating...";
+		translation.textContent = onX ? "…" : "Translating...";
 	}
 	function markTranslationError(element) {
-		const translation = translationElement(element);
+		const translation = onX ? element : translationElement(element);
 		if (!translation) return;
 		translation.classList.remove("rk-translation-pending");
 		translation.classList.add("rk-translation-error");
-		translation.textContent = "Translation paused. Tap Translate to retry.";
+		translation.textContent = onX ? "Translation paused · More → Retry" : "Translation paused. Tap Translate to retry.";
 	}
 	function collectTranslationBlocks(sourceId) {
 		return collectPageTranslationBlocks(sourceId);
 	}
-	async function requestTranslations(paragraphs) {
+	async function requestTranslations(paragraphs, context) {
+		if (onX && !canTranslateX()) return null;
 		let timeoutId;
 		try {
 			const timeout = new Promise((_resolve, reject) => {
@@ -912,7 +1279,11 @@
 			});
 			const data = await Promise.race([timeout, chrome.runtime.sendMessage({
 				action: "translateArticle",
-				payload: {
+				payload: context !== void 0 ? {
+					mode: "lookup",
+					source: { context },
+					paragraphs
+				} : {
 					source: {
 						title: document.title,
 						url: canonicalizeUrl(location.href)
@@ -933,7 +1304,7 @@
 		const translations = await requestTranslations(batch.map((item) => item.text)) ?? batch.map(() => "");
 		if (batch.length === 1) return translations;
 		for (let index = 0; index < batch.length; index += 1) {
-			if (!translationsVisible) break;
+			if (!translationsVisible || onX && (!batch[index].element.isConnected || refreshX)) break;
 			if (!isUsableTranslationText(translations[index])) {
 				const [translation] = await requestTranslations([batch[index].text]) ?? [];
 				translations[index] = translation ?? "";
@@ -943,18 +1314,32 @@
 	}
 	var activeTranslation = null;
 	var translationsVisible = false;
+	var stopWatchingX;
+	var refreshX = false;
 	function updateTranslationControls() {
 		const toggle = document.querySelector(".rk-page-actions-toggle");
 		if (!toggle) return;
-		toggle.textContent = translationsVisible ? activeTranslation ? "…" : "✓" : "T";
 		toggle.setAttribute("aria-pressed", String(translationsVisible));
 		toggle.setAttribute("aria-busy", String(translationsVisible && Boolean(activeTranslation)));
-		const hasTranslation = Boolean(document.querySelector(".rk-translation:not(.rk-translation-pending):not(.rk-translation-error)"));
-		if (translationsVisible && !activeTranslation && !hasTranslation) toggle.textContent = "!";
-		toggle.title = translationsVisible ? activeTranslation ? "Translating — click to show original" : hasTranslation ? "Hide translations — keep notes and highlights" : "Translation unavailable — open More to retry, or click to show original" : "Show translations — keep notes and highlights";
+		const hasTranslation = Boolean(document.querySelector(".rk-translation:not([hidden], .rk-translation-pending, .rk-translation-error)"));
+		const failed = translationsVisible && !activeTranslation && !hasTranslation && (!onX || !!document.querySelector(".rk-translation-error"));
+		toggle.classList.toggle("rk-failed", failed);
+		if (failed) toggle.title = "Translation unavailable · open More to retry";
+		else if (!translationsVisible) toggle.title = "Show translations — keep notes and highlights";
+		else if (onX) toggle.title = "Bilingual reading on · select a word to look it up";
+		else toggle.title = activeTranslation ? "Translating — click to show original" : "Hide translations — keep notes and highlights";
 	}
 	function setTranslationsVisible(visible) {
 		translationsVisible = visible;
+		if (onX) {
+			if (!visible) {
+				stopWatchingX?.();
+				stopWatchingX = void 0;
+				refreshX = false;
+			}
+			updateTranslationControls();
+			return;
+		}
 		document.querySelectorAll(".rk-translation").forEach((node) => {
 			node.hidden = !visible;
 		});
@@ -968,24 +1353,40 @@
 	}
 	function translatePage() {
 		setTranslationsVisible(true);
-		if (!activeTranslation) activeTranslation = translatePageOnce().finally(() => {
+		if (onX) {
+			if (activeTranslation && !stopWatchingX) refreshX = true;
+			stopWatchingX ??= watchX(() => {
+				if (!translationsVisible) return;
+				if (activeTranslation) refreshX = true;
+				else runExtensionTask(() => runTranslation(false));
+			});
+		}
+		return runTranslation(true);
+	}
+	function runTranslation(retry) {
+		if (!activeTranslation) activeTranslation = translatePageOnce(retry).finally(() => {
 			activeTranslation = null;
+			if (refreshX && translationsVisible) {
+				refreshX = false;
+				runExtensionTask(() => runTranslation(false));
+			}
 			updateTranslationControls();
 		});
 		updateTranslationControls();
 		return activeTranslation;
 	}
-	async function translatePageOnce() {
+	async function translatePageOnce(retry) {
 		if (!currentSource) currentSource = await captureSource();
-		const source = currentSource;
-		const blocks = collectTranslationBlocks(source.id);
+		const source = onX ? { id: xCacheId } : currentSource;
+		const blocks = onX ? collectXBlocks(retry) : collectTranslationBlocks(source.id);
+		if (onX && !blocks.length) return;
 		if (blocks.length === 0) {
 			setTranslationsVisible(false);
 			showToast("Nothing to translate");
 			return;
 		}
 		const cached = await listTranslations(source.id);
-		if (!translationsVisible) return;
+		if (!translationsVisible || refreshX) return;
 		const cachedByKey = new Map(cached.filter((translation) => isUsableTranslationText(translation.translation)).map((translation) => [translation.textHash, translation]));
 		const cachedKeys = new Set(cachedByKey.keys());
 		const cachedBlockCount = blocks.filter((block) => cachedByKey.has(block.key)).length;
@@ -998,13 +1399,15 @@
 			batchSize: 3
 		});
 		if (batches.length === 0) {
-			showToast("Translated");
+			if (!onX) showToast("Translated");
 			return;
 		}
-		showToast(cachedBlockCount > 0 ? "Continuing translation" : "Translating");
+		if (!onX) showToast(cachedBlockCount > 0 ? "Continuing translation" : "Translating");
 		let translatedCount = cachedBlockCount;
-		for (const batch of batches) {
-			if (!translationsVisible) break;
+		for (const pending of batches) {
+			if (!translationsVisible || refreshX || onX && !canTranslateX()) break;
+			const batch = onX ? pending.filter((item) => item.element.isConnected) : pending;
+			if (!batch.length) continue;
 			const batchKeys = new Set(batch.map((item) => item.key));
 			const occurrences = blocks.filter((item) => batchKeys.has(item.key) && item.element.isConnected);
 			occurrences.forEach((item) => markTranslationPending(item.element));
@@ -1023,7 +1426,7 @@
 				}));
 			});
 			if (records.length > 0) {
-				await saveTranslations(source.id, records);
+				await saveTranslations(source.id, records, onX ? 500 : void 0);
 				const savedKeys = new Set(records.map((record) => record.textHash));
 				translatedCount += occurrences.filter((item) => savedKeys.has(item.key)).length;
 			}
@@ -1031,9 +1434,18 @@
 				if (!isUsableTranslationText(translations[index])) occurrences.filter((block) => block.key === item.key).forEach((block) => markTranslationError(block.element));
 			});
 		}
-		if (!translationsVisible) return;
+		if (!translationsVisible || onX) return;
 		if (translatedCount > 0) showToast(`Translated ${Math.min(translatedCount, blocks.length)}/${blocks.length}`);
 		else showToast("Translation unavailable · open More to retry");
+	}
+	function actionIcon(path) {
+		const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+		svg.setAttribute("viewBox", "0 0 24 24");
+		svg.setAttribute("aria-hidden", "true");
+		const line = document.createElementNS(svg.namespaceURI, "path");
+		line.setAttribute("d", path);
+		svg.append(line);
+		return svg;
 	}
 	function injectPageActions() {
 		if (document.querySelector(".rk-page-actions")) return;
@@ -1042,14 +1454,14 @@
 		const toggle = document.createElement("button");
 		toggle.type = "button";
 		toggle.className = "rk-page-actions-toggle";
-		toggle.textContent = "T";
+		toggle.append(actionIcon("M3 5h12M9 3v2M12.5 5c-.8 4.9-4.4 9.2-9 11M5.5 8c1 2.7 3.3 5.2 6 6.7M12 21l4.7-11L21 21M13.7 17h5.6"));
 		toggle.setAttribute("aria-label", "Page translation");
 		toggle.setAttribute("aria-pressed", "false");
 		toggle.addEventListener("click", togglePageTranslation);
 		const tools = document.createElement("button");
 		tools.type = "button";
 		tools.className = "rk-page-tools-toggle";
-		tools.textContent = "⋯";
+		tools.append(actionIcon("m6 9 6 6 6-6"));
 		tools.title = "More page tools";
 		tools.setAttribute("aria-label", "More page tools");
 		tools.setAttribute("aria-expanded", "false");
@@ -1080,7 +1492,10 @@
 			tools.setAttribute("aria-expanded", String(open));
 		});
 		menu.append(translate, clearAll);
-		actions.append(toggle, tools, menu);
+		const launcher = document.createElement("div");
+		launcher.className = "rk-launcher";
+		launcher.append(toggle, tools);
+		actions.append(launcher, menu);
 		document.body.append(actions);
 		updateTranslationControls();
 		actions.addEventListener("keydown", (event) => {
@@ -1117,7 +1532,7 @@
 				return;
 			}
 			if (event.target?.closest?.(".rk-toolbar, .rk-note-editor, .rk-note-panel")) return;
-			window.setTimeout(showToolbarForSelection, 0);
+			if (event.key === "Shift" || event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End") window.setTimeout(showToolbarForSelection, 0);
 		});
 		document.addEventListener("scroll", () => {
 			discardPendingNoteDraft();

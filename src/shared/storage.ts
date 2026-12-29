@@ -205,7 +205,7 @@ export async function listExcerpts(): Promise<ExcerptRecord[]> {
   return (await getValue<ExcerptRecord[]>(EXCERPTS_KEY)) ?? [];
 }
 
-export async function saveTranslations(sourceId: string, translations: TranslationRecord[]): Promise<TranslationRecord[]> {
+export async function saveTranslations(sourceId: string, translations: TranslationRecord[], limit?: number): Promise<TranslationRecord[]> {
   const key = translationsKey(sourceId);
   const existing = (await getValue<TranslationRecord[]>(key)) ?? [];
   const byHash = new Map<string, TranslationRecord>();
@@ -218,7 +218,7 @@ export async function saveTranslations(sourceId: string, translations: Translati
     byHash.set(translation.textHash, translation);
   }
 
-  const next = Array.from(byHash.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const next = Array.from(byHash.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(limit ? -limit : 0);
   await setValue(key, next);
   return next;
 }

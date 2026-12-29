@@ -28,8 +28,9 @@ import {
   uniqueTranslationBlocks,
   type TranslationBlock
 } from "./translation";
-
 import { collectPageTranslationBlocks, ensureTranslationElement, translationElement } from "./translation-dom";
+import { onX, canTranslateX, collectXBlocks, watchX, xCacheId } from "./x-reader";
+import { mountLookup, selectedTerm } from "./word-lookup";
 
 const TOOLBAR_WIDTH = 312;
 const TOOLBAR_HEIGHT = 34;
@@ -348,7 +349,10 @@ function showToolbarForSelection(): void {
     return;
   }
 
-  const rect = finalSelectionRect(selection.getRangeAt(0));
+  const range = selection.getRangeAt(0);
+  const anchor = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+  if (anchor?.closest('textarea, input, [contenteditable]:not([contenteditable="false"])')) return;
+  const rect = finalSelectionRect(range);
   if (!rect) {
     return;
   }
@@ -411,7 +415,12 @@ function showToolbarForSelection(): void {
   toolbar.append(save);
 
   document.body.append(toolbar);
-  placeFloatingElement(toolbar, rect, { width: TOOLBAR_WIDTH, height: TOOLBAR_HEIGHT });
+  const term = selectedTerm(range, text, translationsVisible && !isAnnotationClickSelection);
+  if (term) {
+    mountLookup(toolbar, rect, term, requestTranslations);
+  } else {
+    placeFloatingElement(toolbar, rect, { width: TOOLBAR_WIDTH, height: TOOLBAR_HEIGHT });
+  }
 }
 
 async function buildAnnotation(styles: AnnotationStyle[] = [], note = ""): Promise<AnnotationRecord | null> {
@@ -666,35 +675,36 @@ async function saveExcerptFromSelection(): Promise<void> {
 }
 
 function insertTranslationAfter(element: HTMLElement, text: string): void {
-  const translation = ensureTranslationElement(element);
+  const translation = onX ? element : ensureTranslationElement(element);
   translation.hidden = !translationsVisible;
   translation.textContent = text;
   translation.classList.remove("rk-translation-pending", "rk-translation-error");
 }
 
 function markTranslationPending(element: HTMLElement): void {
-  const translation = ensureTranslationElement(element);
+  const translation = onX ? element : ensureTranslationElement(element);
   translation.hidden = !translationsVisible;
   translation.classList.remove("rk-translation-error");
   translation.classList.add("rk-translation-pending");
-  translation.textContent = "Translating...";
+  translation.textContent = onX ? "…" : "Translating...";
 }
 
 function markTranslationError(element: HTMLElement): void {
-  const translation = translationElement(element);
+  const translation = onX ? element : translationElement(element);
   if (!translation) {
     return;
   }
   translation.classList.remove("rk-translation-pending");
   translation.classList.add("rk-translation-error");
-  translation.textContent = "Translation paused. Tap Translate to retry.";
+  translation.textContent = onX ? "Translation paused · More → Retry" : "Translation paused. Tap Translate to retry.";
 }
 
 function collectTranslationBlocks(sourceId: string): Array<TranslationBlock & { element: HTMLElement }> {
   return collectPageTranslationBlocks(sourceId);
 }
 
-async function requestTranslations(paragraphs: string[]): Promise<string[] | null> {
+async function requestTranslations(paragraphs: string[], context?: string): Promise<string[] | null> {
+  if (onX && !canTranslateX()) return null;
   let timeoutId: number | undefined;
   try {
     const timeout = new Promise<never>((_resolve, reject) => {
@@ -702,13 +712,9 @@ async function requestTranslations(paragraphs: string[]): Promise<string[] | nul
     });
     const data = (await Promise.race([timeout, chrome.runtime.sendMessage({
       action: "translateArticle",
-      payload: {
-        source: {
-          title: document.title,
-          url: canonicalizeUrl(location.href)
-        },
-        paragraphs
-      }
+      payload: context !== undefined
+        ? { mode: "lookup", source: { context }, paragraphs }
+        : { source: { title: document.title, url: canonicalizeUrl(location.href) }, paragraphs }
     })])) as { success?: boolean; translations?: string[] };
     if (!data.success) {
       return null;
@@ -729,7 +735,7 @@ async function translateBatchWithFallback(batch: Array<TranslationBlock & { elem
   const translations = batchTranslations ?? batch.map(() => "");
   if (batch.length === 1) return translations;
   for (let index = 0; index < batch.length; index += 1) {
-    if (!translationsVisible) break;
+    if (!translationsVisible || (onX && (!batch[index].element.isConnected || refreshX))) break;
     if (!isUsableTranslationText(translations[index])) {
       const [translation] = (await requestTranslations([batch[index].text])) ?? [];
       translations[index] = translation ?? "";
@@ -740,22 +746,34 @@ async function translateBatchWithFallback(batch: Array<TranslationBlock & { elem
 
 let activeTranslation: Promise<void> | null = null;
 let translationsVisible = false;
+let stopWatchingX: (() => void) | undefined;
+let refreshX = false;
 
 function updateTranslationControls(): void {
   const toggle = document.querySelector<HTMLButtonElement>(".rk-page-actions-toggle");
   if (!toggle) return;
-  toggle.textContent = translationsVisible ? (activeTranslation ? "…" : "✓") : "T";
   toggle.setAttribute("aria-pressed", String(translationsVisible));
   toggle.setAttribute("aria-busy", String(translationsVisible && Boolean(activeTranslation)));
-  const hasTranslation = Boolean(document.querySelector(".rk-translation:not(.rk-translation-pending):not(.rk-translation-error)"));
-  if (translationsVisible && !activeTranslation && !hasTranslation) toggle.textContent = "!";
-  toggle.title = translationsVisible
-    ? (activeTranslation ? "Translating — click to show original" : hasTranslation ? "Hide translations — keep notes and highlights" : "Translation unavailable — open More to retry, or click to show original")
-    : "Show translations — keep notes and highlights";
+  const hasTranslation = Boolean(document.querySelector(".rk-translation:not([hidden], .rk-translation-pending, .rk-translation-error)"));
+  const failed = translationsVisible && !activeTranslation && !hasTranslation && (!onX || !!document.querySelector(".rk-translation-error"));
+  toggle.classList.toggle("rk-failed", failed);
+  if (failed) toggle.title = "Translation unavailable · open More to retry";
+  else if (!translationsVisible) toggle.title = "Show translations — keep notes and highlights";
+  else if (onX) toggle.title = "Bilingual reading on · select a word to look it up";
+  else toggle.title = activeTranslation ? "Translating — click to show original" : "Hide translations — keep notes and highlights";
 }
 
 function setTranslationsVisible(visible: boolean): void {
   translationsVisible = visible;
+  if (onX) {
+    if (!visible) {
+      stopWatchingX?.();
+      stopWatchingX = undefined;
+      refreshX = false;
+    }
+    updateTranslationControls();
+    return;
+  }
   document.querySelectorAll<HTMLElement>(".rk-translation").forEach((node) => { node.hidden = !visible; });
   updateTranslationControls();
 }
@@ -771,9 +789,25 @@ function togglePageTranslation(): void {
 
 function translatePage(): Promise<void> {
   setTranslationsVisible(true);
+  if (onX) {
+    if (activeTranslation && !stopWatchingX) refreshX = true;
+    stopWatchingX ??= watchX(() => {
+      if (!translationsVisible) return;
+      if (activeTranslation) refreshX = true;
+      else runExtensionTask(() => runTranslation(false));
+    });
+  }
+  return runTranslation(true);
+}
+
+function runTranslation(retry: boolean): Promise<void> {
   if (!activeTranslation) {
-    activeTranslation = translatePageOnce().finally(() => {
+    activeTranslation = translatePageOnce(retry).finally(() => {
       activeTranslation = null;
+      if (refreshX && translationsVisible) {
+        refreshX = false;
+        runExtensionTask(() => runTranslation(false));
+      }
       updateTranslationControls();
     });
   }
@@ -781,13 +815,14 @@ function translatePage(): Promise<void> {
   return activeTranslation;
 }
 
-async function translatePageOnce(): Promise<void> {
+async function translatePageOnce(retry: boolean): Promise<void> {
   if (!currentSource) {
     currentSource = await captureSource();
   }
 
-  const source = currentSource;
-  const blocks = collectTranslationBlocks(source.id);
+  const source = onX ? { id: xCacheId } : currentSource;
+  const blocks = onX ? collectXBlocks(retry) : collectTranslationBlocks(source.id);
+  if (onX && !blocks.length) return;
   if (blocks.length === 0) {
     setTranslationsVisible(false);
     showToast("Nothing to translate");
@@ -795,7 +830,7 @@ async function translatePageOnce(): Promise<void> {
   }
 
   const cached = await listTranslations(source.id);
-  if (!translationsVisible) return;
+  if (!translationsVisible || refreshX) return;
   const cachedByKey = new Map(
     cached.filter((translation) => isUsableTranslationText(translation.translation)).map((translation) => [
       translation.textHash,
@@ -814,14 +849,16 @@ async function translatePageOnce(): Promise<void> {
 
   const batches = createTranslationBatches(uniqueTranslationBlocks(blocks), cachedKeys, { firstBatchSize: 1, batchSize: 3 });
   if (batches.length === 0) {
-    showToast("Translated");
+    if (!onX) showToast("Translated");
     return;
   }
 
-  showToast(cachedBlockCount > 0 ? "Continuing translation" : "Translating");
+  if (!onX) showToast(cachedBlockCount > 0 ? "Continuing translation" : "Translating");
   let translatedCount = cachedBlockCount;
-  for (const batch of batches) {
-    if (!translationsVisible) break;
+  for (const pending of batches) {
+    if (!translationsVisible || refreshX || (onX && !canTranslateX())) break;
+    const batch = onX ? pending.filter(item => item.element.isConnected) : pending;
+    if (!batch.length) continue;
     const batchKeys = new Set(batch.map((item) => item.key));
     const occurrences = blocks.filter((item) => batchKeys.has(item.key) && item.element.isConnected);
     occurrences.forEach((item) => markTranslationPending(item.element));
@@ -847,7 +884,7 @@ async function translatePageOnce(): Promise<void> {
     });
 
     if (records.length > 0) {
-      await saveTranslations(source.id, records);
+      await saveTranslations(source.id, records, onX ? 500 : undefined);
       const savedKeys = new Set(records.map((record) => record.textHash));
       translatedCount += occurrences.filter((item) => savedKeys.has(item.key)).length;
     }
@@ -859,12 +896,22 @@ async function translatePageOnce(): Promise<void> {
     });
   }
 
-  if (!translationsVisible) return;
+  if (!translationsVisible || onX) return;
   if (translatedCount > 0) {
     showToast(`Translated ${Math.min(translatedCount, blocks.length)}/${blocks.length}`);
   } else {
     showToast("Translation unavailable · open More to retry");
   }
+}
+
+function actionIcon(path: string): SVGSVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const line = document.createElementNS(svg.namespaceURI, "path");
+  line.setAttribute("d", path);
+  svg.append(line);
+  return svg;
 }
 
 function injectPageActions(): void {
@@ -878,7 +925,7 @@ function injectPageActions(): void {
   const toggle = document.createElement("button");
   toggle.type = "button";
   toggle.className = "rk-page-actions-toggle";
-  toggle.textContent = "T";
+  toggle.append(actionIcon("M3 5h12M9 3v2M12.5 5c-.8 4.9-4.4 9.2-9 11M5.5 8c1 2.7 3.3 5.2 6 6.7M12 21l4.7-11L21 21M13.7 17h5.6"));
   toggle.setAttribute("aria-label", "Page translation");
   toggle.setAttribute("aria-pressed", "false");
   toggle.addEventListener("click", togglePageTranslation);
@@ -886,7 +933,7 @@ function injectPageActions(): void {
   const tools = document.createElement("button");
   tools.type = "button";
   tools.className = "rk-page-tools-toggle";
-  tools.textContent = "⋯";
+  tools.append(actionIcon("m6 9 6 6 6-6"));
   tools.title = "More page tools";
   tools.setAttribute("aria-label", "More page tools");
   tools.setAttribute("aria-expanded", "false");
@@ -924,7 +971,10 @@ function injectPageActions(): void {
     tools.setAttribute("aria-expanded", String(open));
   });
   menu.append(translate, clearAll);
-  actions.append(toggle, tools, menu);
+  const launcher = document.createElement("div");
+  launcher.className = "rk-launcher";
+  launcher.append(toggle, tools);
+  actions.append(launcher, menu);
   document.body.append(actions);
   updateTranslationControls();
   actions.addEventListener("keydown", (event) => {
@@ -987,7 +1037,9 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
-    window.setTimeout(showToolbarForSelection, 0);
+    if (event.key === "Shift" || event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End") {
+      window.setTimeout(showToolbarForSelection, 0);
+    }
   });
   document.addEventListener("scroll", () => {
     discardPendingNoteDraft();

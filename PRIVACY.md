@@ -12,6 +12,10 @@ Watched time is calculated locally from wall-clock time while a YouTube video is
 
 The extension runs its article reading layer on HTTP and HTTPS pages so it can translate and annotate them. It does not send a page anywhere until the user asks to translate or save an excerpt. YouTube uses a separate content script scoped to `youtube.com`.
 
+On X and Twitter, turning on translation also covers newly loaded posts, replies, quotes, profile bios and article paragraphs near the viewport as you scroll or navigate within the same tab. Toggle it off to stop new requests. The local X cache shares up to 500 translated segments across these views. Requests include the page URL and title with the text for translation.
+
+Selecting one English word in X reading content while bilingual mode is enabled automatically requests a lookup. In original view or other articles, use **Look up** explicitly. The companion receives the selected term and a short excerpt from the surrounding sentence for the configured provider. These requests omit the URL and page title. Up to 100 lookup results are kept in memory for that tab until the page reloads or closes.
+
 ## Local companion
 
 The optional companion listens only on `127.0.0.1:8791`. It can:

@@ -65,3 +65,18 @@ test('article provider rejects count mismatch instead of attaching translations 
     fetchImpl: async () => ({ ok: true, json: async () => ({ choices: [{ message: {content: '{"translations":["第一。"]}'} }] }) })
   }), /translation_count_mismatch/);
 });
+
+test('word lookup selects dictionary instructions only for the lookup request', async () => {
+  const { translateParagraphs } = await import('../scripts/companion/companion-openai.mjs');
+  const options = {
+    provider: 'deepseek', apiKey: 'unit-test',
+    fetchImpl: async (_, init) => {
+      const { messages } = JSON.parse(init.body);
+      assert.match(messages[0].content, /English-to-Chinese reading dictionary/);
+      assert.deepEqual(JSON.parse(messages[1].content), {source: { context: 'We sat on the river bank.' }, paragraphs: ['bank']});
+      return { ok: true, json: async () => ({ choices: [{message: {content: '{"translations":["/bæŋk/|n.|河岸"]}'}}] }) };
+    }
+  };
+  const result = await translateParagraphs({mode: 'lookup', source: {context: 'We sat on the river bank.'}, paragraphs: ['bank']}, options);
+  assert.deepEqual(result, ['/bæŋk/|n.|河岸']);
+});

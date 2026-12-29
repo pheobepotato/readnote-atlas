@@ -30,7 +30,7 @@ function reader(html, url = 'https://example.com/article') {
   assert.ok(bundle.includes('runExtensionTask(bootstrap);'));
   window.eval(bundle.replace('runExtensionTask(bootstrap);', `
     currentSource = { id: 'test-source' };
-    window.readerTest = { collectTranslationBlocks, translatePage, injectPageActions };
+    window.readerTest = { collectTranslationBlocks, translatePage, injectPageActions, showToolbarForSelection };
   `));
   return { dom, window, requests, api: window.readerTest, storage };
 }
@@ -188,14 +188,14 @@ test('translation toggle restores original view without touching saved notes or 
     assert.equal(toggle.getAttribute('aria-pressed'), 'false');
     toggle.click();
     await api.translatePage();
-    assert.equal(toggle.textContent, '✓');
+    assert.ok(toggle.querySelector('svg'), 'keeps the translation icon when active');
     assert.equal(toggle.getAttribute('aria-pressed'), 'true');
     const translation = window.document.querySelector('.rk-translation');
     assert.equal(translation.hidden, false);
     toggle.click();
     assert.equal(translation.hidden, true);
     assert.equal(window.getComputedStyle(translation).display, 'none');
-    assert.equal(toggle.textContent, 'T');
+    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
     assert.equal(window.document.querySelector('.rk-annotation').textContent, 'Keep this highlight.');
     assert.equal(window.document.querySelector('.rk-note-bubble').textContent, 'My note');
     assert.equal(JSON.stringify(storage['annotations:test-source']), savedNotes);
@@ -284,4 +284,220 @@ test('other sites retain regular block and group handling', async () => {
     await api.translatePage();
     assert.deepEqual(requests, ['First paragraph.', 'Second paragraph.', 'Analytics guide']);
   } finally { dom.window.close(); }
+});
+
+const xFeed = 'https://x.com/home';
+const tickX = window => new Promise(resolve => window.setTimeout(resolve, 230));
+
+test('X aligns each line with Chinese without breaking links, emoji or original text nodes', async () => {
+  const { dom, window, requests, api } = reader(`<article data-testid="tweet"><div data-testid="tweetText"><span>Start here.
+
+Read </span><a href="/story">the story</a><span> now.<img alt="📚"><br>One more line.
+Final thought.</span></div></article>`, xFeed);
+  try {
+    const post = window.document.querySelector('[data-testid="tweetText"]');
+    const original = post.innerHTML;
+    const link = post.querySelector('a');
+    api.injectPageActions();
+    await api.translatePage();
+    const lines = ['Start here.', 'Read the story now.📚', 'One more line.', 'Final thought.'];
+    assert.deepEqual(requests, lines);
+    const slots = [...post.querySelectorAll('.rk-translation')];
+    assert.deepEqual(slots.map(el => el.textContent), lines.map(line => '中文：' + line));
+    assert.ok(slots[0].compareDocumentPosition(link) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.equal(link.querySelector('.rk-translation'), null);
+    assert.ok(slots.every(el => el.lang === 'zh-CN' && !el.hidden));
+    window.document.querySelector('.rk-page-actions-toggle').click();
+    assert.equal(post.innerHTML, original);
+    assert.equal(post.querySelector('a'), link);
+    await api.translatePage();
+    assert.deepEqual(requests, lines, 'cached on re-opening');
+  } finally { dom.window.close(); }
+});
+
+test('X only translates reading content, including quotes and replies, once per unique text', async () => {
+  const { dom, window, requests, api } = reader(`
+    <nav>Notifications</nav><aside><div data-testid="tweetText">Trending</div></aside>
+    <article data-testid="tweet"><div data-testid="User-Name">Lynn</div><time>1m</time>
+    <div data-testid="tweetText">A post.<button>Translate post</button><span data-testid="tweet-text-show-more-link">Show more</span></div>
+    <div role="link"><div data-testid="tweetText">Quoted post.</div></div>
+    <div role="group"><button>Likes</button>46K</div></article>
+    <article data-testid="tweet"><div data-testid="tweetText">A reply.</div></article>
+    <div data-testid="tweetText">A reply.</div>
+    <div data-testid="tweetText">中文里提到了 AI</div><div data-testid="tweetText">@lee #Read https://t.co/xyz</div>
+    <div contenteditable="true"><div data-block="true">Unsent draft</div></div>
+    <div hidden><div data-testid="tweetText">Private draft</div></div>
+    <div data-testid="UserDescription">Writer and reader.</div>`, xFeed);
+  try {
+    await api.translatePage();
+    assert.deepEqual(requests, ['A post.', 'Quoted post.', 'A reply.', 'Writer and reader.']);
+    assert.equal(window.document.querySelectorAll('.rk-translation').length, 5);
+    window.history.pushState({}, '', '/messages/42');
+    window.document.body.insertAdjacentHTML('beforeend', '<div data-testid="tweetText">Private message.</div>');
+    await api.translatePage();
+    assert.equal(requests.length, 4);
+  } finally { dom.window.close(); }
+});
+
+test('X follows the viewport and stops following new posts in original view', async () => {
+  const { dom, window, requests, api } = reader('<div data-testid="tweetText">Far down.</div>', xFeed);
+  try {
+    api.injectPageActions();
+    let top = 3000;
+    window.document.querySelector('[data-testid]').getBoundingClientRect = () => ({ top, bottom: top + 40 });
+    await api.translatePage();
+    assert.deepEqual(requests, []);
+    window.document.body.insertAdjacentHTML('beforeend', '<div data-testid="tweetText">New arrival.</div>');
+    await tickX(window);
+    assert.deepEqual(requests, ['New arrival.']);
+    top = 40;
+    window.dispatchEvent(new window.Event('scroll'));
+    await tickX(window);
+    assert.deepEqual(requests, ['New arrival.', 'Far down.']);
+    window.document.querySelector('.rk-page-actions-toggle').click();
+    window.document.body.insertAdjacentHTML('beforeend', '<div data-testid="tweetText">Hidden.</div>');
+    await tickX(window);
+    assert.equal(requests.length, 2);
+    assert.equal(window.document.querySelectorAll('.rk-translation').length, 0);
+  } finally { dom.window.close(); }
+});
+
+test('X replaces stale replies when a post expands during a request', async () => {
+  const { dom, window, requests, api } = reader('<div data-testid="tweetText">Preview…</div>', xFeed);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const send = window.chrome.runtime.sendMessage;
+  window.chrome.runtime.sendMessage = async message => { await gate; return send(message); };
+  try {
+    const run = api.translatePage();
+    await new Promise(resolve => setImmediate(resolve));
+    const root = window.document.querySelector('[data-testid]');
+    root.firstChild.data = 'Full post.\nA second point.';
+    await tickX(window);
+    release();
+    await run;
+    await tickX(window);
+    assert.deepEqual(requests, ['Preview…', 'Full post.', 'A second point.']);
+    assert.equal(root.querySelectorAll('.rk-translation').length, 2);
+    assert.doesNotMatch(root.textContent, /Preview/);
+  } finally { release(); dom.window.close(); }
+});
+
+test('X splits continuous long prose only at sentence boundaries and restores it exactly', async () => {
+  const prose = Array.from({length: 9}, (_, i) => `Sentence ${i} gives another example of reading English with Chinese context.`).join(' ');
+  const { dom, window, requests, api } = reader(`<div data-testid="tweetText">${prose}</div>`, xFeed);
+  try {
+    api.injectPageActions();
+    await api.translatePage();
+    assert.ok(requests.length >= 2);
+    assert.ok(requests.every(t => t.endsWith('.')));
+    assert.equal(requests.join(' '), prose);
+    window.document.querySelector('.rk-page-actions-toggle').click();
+    assert.equal(window.document.querySelector('[data-testid]').textContent, prose);
+  } finally { dom.window.close(); }
+});
+
+test('X errors wait for explicit retry and clamped posts keep native Show more visible', async () => {
+  const { dom, window, requests, api } = reader('<article data-testid="tweet"><div data-testid="tweetText" style="-webkit-line-clamp:3">Try again.</div><button>Show more</button></article>', xFeed);
+  try {
+    const send = window.chrome.runtime.sendMessage;
+    window.chrome.runtime.sendMessage = async () => ({ success: false });
+    await api.translatePage();
+    window.chrome.runtime.sendMessage = send;
+    window.dispatchEvent(new window.Event('scroll'));
+    await tickX(window);
+    assert.deepEqual(requests, []);
+    await api.translatePage();
+    assert.deepEqual(requests, ['Try again.']);
+    assert.equal(window.document.querySelectorAll('.rk-translation-error').length, 0);
+    assert.equal(window.document.querySelector('article > .rk-translation')?.textContent, '中文：Try again.');
+  } finally { dom.window.close(); }
+});
+
+function chooseTerm(window, api, term) {
+  const range = window.document.createRange();
+  const node = window.document.querySelector('#line').firstChild;
+  const start = node.data.indexOf(term);
+  assert.ok(start >= 0);
+  range.setStart(node, start);
+  range.setEnd(node, start + term.length);
+  range.getClientRects = () => [{top: 80, left: 42, right: 90, bottom: 100, width: 48, height: 20}];
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  api.showToolbarForSelection();
+}
+
+test('X word lookup uses one sentence and displays pronunciation, grammar and sense without touching the post', async () => {
+  const { dom, window, api } = reader('<div id="line" data-testid="tweetText">Other sentence. The river bank was steep. More text.</div>', xFeed);
+  try {
+    await api.translatePage();
+    const calls = [];
+    window.chrome.runtime.sendMessage = async ({payload}) => {
+      calls.push(JSON.parse(JSON.stringify(payload)));
+      return {success: true, translations: ['/bæŋk/|n.|河岸']};
+    };
+    chooseTerm(window, api, 'bank');
+    await tickX(window);
+    assert.deepEqual(calls, [{mode: 'lookup', source: {context: 'The river bank was steep.'}, paragraphs: ['bank']}]);
+    const card = window.document.querySelector('.rk-lookup');
+    assert.equal(card.querySelector('.rk-lookup-term').textContent, 'bank');
+    assert.equal(card.querySelector('.rk-lookup-ipa').textContent, '/bæŋk/');
+    assert.equal(card.querySelector('.rk-lookup-definition').textContent, 'n.河岸');
+    assert.equal(window.getSelection().toString(), 'bank');
+    assert.ok(window.document.querySelector('.rk-toolbar .rk-save-tool'));
+    chooseTerm(window, api, 'bank');
+    await tickX(window);
+    assert.equal(calls.length, 1);
+    window.document.querySelector('.rk-lookup-close').click();
+    assert.equal(window.document.querySelector('.rk-toolbar'), null);
+    assert.equal(window.document.querySelectorAll('#line .rk-translation').length, 1);
+  } finally { dom.window.close(); }
+});
+
+test('lookup in original view is explicit, handles phrases, failed replies and old companions', async () => {
+  const { dom, window, api } = reader('<p id="line">Consider the opportunity cost.</p>');
+  try {
+    let count = 0;
+    window.chrome.runtime.sendMessage = async () => ++count === 1 ? {success:false} : {success:true, translations:['机会成本']};
+    chooseTerm(window, api, 'opportunity cost');
+    await tickX(window);
+    assert.equal(count, 0);
+    const action = window.document.querySelector('.rk-lookup-action');
+    action.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(action.textContent, 'Retry');
+    action.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(window.document.querySelector('.rk-lookup-definition').textContent, '机会成本');
+    assert.equal(count, 2);
+    assert.equal(window.document.querySelector('.rk-translation'), null);
+  } finally { dom.window.close(); }
+});
+
+test('late word results cannot overwrite a newer selection and no lookup is offered inside X editors or DMs', async () => {
+  const { dom, window, api } = reader('<div data-testid="tweetText" id="line">First word. Second word.</div>', xFeed);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  try {
+    await api.translatePage();
+    window.chrome.runtime.sendMessage = async ({payload}) => {
+      if (payload.paragraphs[0] === 'First') await gate;
+      return {success:true, translations:[payload.paragraphs[0] === 'First' ? '第一' : '第二']};
+    };
+    chooseTerm(window, api, 'First');
+    await tickX(window);
+    chooseTerm(window, api, 'Second');
+    await tickX(window);
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(window.document.querySelector('.rk-lookup-definition').textContent, '第二');
+    window.document.querySelector('#line').setAttribute('contenteditable', 'true');
+    chooseTerm(window, api, 'word');
+    assert.equal(window.document.querySelector('.rk-lookup'), null);
+    window.document.querySelector('#line').removeAttribute('contenteditable');
+    window.history.pushState({}, '', '/messages/20');
+    chooseTerm(window, api, 'word');
+    assert.equal(window.document.querySelector('.rk-lookup'), null);
+  } finally { release(); dom.window.close(); }
 });
