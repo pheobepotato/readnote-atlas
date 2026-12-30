@@ -1128,3 +1128,40 @@ test('X cancellation is scoped to the sender and aborts only the requested parag
   assert.deepEqual(signals.map(s => s.aborted), [true,false]);
   send('cancelArticleTranslation', 'second');
 });
+
+test("a cached first-track dub is replaced once for the overlay and panel without losing notes", async () => {
+  const { bg, videoId, calls } = captionHarness({ enabled: true, youtube: {
+    lang: "en", content: [{ text: "Hello.", offset: 0, duration: 1500 }],
+  } });
+  const key = "digest_" + videoId;
+  bg.__storage[key] = { transcript: [{ text: "مرحبا", start: 0, duration: 1.5 }],
+    transcriptSource: "youtube", transcriptLanguage: "ar", captionTimingVersion: 1,
+    timestamp: Date.now(), analysis: { overviewZh: "已存" }, paragraphCache: { old: "旧译文" } };
+  const state = await bg.handleGetOverlayState(videoId, 7);
+  assert.equal(state.segments[0].text, "Hello.");
+  assert.equal((await bg.handleFetchTranscript(videoId, 7)).language, "en");
+  assert.equal(bg.__storage[key].analysis.overviewZh, "已存");
+  assert.equal(bg.__storage[key].paragraphCache?.old, undefined);
+  assert.deepEqual(calls, ["MAIN", "ISOLATED"]);
+});
+
+test("cache repair keeps captions offline and avoids both paid fallback and repeated probes", async () => {
+  const { bg, videoId, calls } = captionHarness({ enabled: true });
+  const key = "digest_" + videoId;
+  bg.__storage[key] = { transcript: [{ text: "مرحبا", start: 0, duration: 1.5 }],
+    transcriptSource: "youtube", transcriptLanguage: "ar", captionTimingVersion: 1, timestamp: Date.now() };
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await bg.handleGetOverlayState(videoId, 7)).segments[0].text, "مرحبا");
+  }
+  assert.deepEqual(calls, ["MAIN", "ISOLATED"]);
+});
+
+test("legacy imported and English captions need no language repair", async () => {
+  for (const [transcriptSource, transcriptLanguage] of [["local", null], ["youtube", "en-US"]]) {
+    const { bg, videoId, calls } = captionHarness();
+    bg.__storage["digest_" + videoId] = { transcript: [{ text: "Hi", start: 0, duration: 1 }],
+      transcriptSource, transcriptLanguage, captionTimingVersion: 1, timestamp: Date.now() };
+    assert.equal((await bg.handleGetOverlayState(videoId, 7)).segments[0].text, "Hi");
+    assert.deepEqual(calls, []);
+  }
+});

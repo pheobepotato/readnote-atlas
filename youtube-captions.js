@@ -444,12 +444,13 @@
 	async function readPlayerCaptions(videoId, publicTrack) {
 		const current = () => ["https://www.youtube.com", "https://youtube.com"].includes(location.origin) && location.pathname === "/watch" && new URL(location.href).searchParams.get("v") === videoId;
 		if (!current()) return null;
+		const isEnglish = (lang) => /^en(-|$)/i.test(lang);
 		let track = publicTrack;
 		if (!track) {
 			const info = document.getElementById("movie_player")?.getPlayerResponse?.();
 			if (info?.videoDetails?.videoId !== videoId || info.videoDetails.isLive) return null;
 			const tracks = info.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
-			const english = tracks.filter((track) => /^en(-|$)/i.test(track.languageCode));
+			const english = tracks.filter((track) => isEnglish(track.languageCode));
 			track = english.find((track) => track.kind !== "asr") || english[0] || tracks[0];
 		}
 		async function timedCaptions() {
@@ -488,6 +489,8 @@
 		if (timed || publicTrack || !current()) return timed;
 		const panel = document.querySelector("ytd-engagement-panel-section-list-renderer[visibility=\"ENGAGEMENT_PANEL_VISIBILITY_EXPANDED\"]");
 		if (panel && !panel.querySelector("input")?.value) {
+			const lang = panel.querySelector("[lang]")?.lang || null;
+			if (isEnglish(track?.languageCode) && lang && !isEnglish(lang)) return null;
 			const rows = panel.querySelectorAll("transcript-segment-view-model, ytd-transcript-segment-renderer");
 			const content = [];
 			for (const row of rows) {
@@ -505,7 +508,7 @@
 			}
 			if (content.length) return {
 				content,
-				lang: panel.querySelector("[lang]")?.lang || null
+				lang
 			};
 		}
 		return null;
@@ -529,6 +532,18 @@
 				redirect: "error"
 			});
 		}
+		async function playerFetch(params) {
+			const response = await request(params);
+			if (!response.ok) return response;
+			const info = await response.json();
+			const list = info.captions?.playerCaptionsTracklistRenderer || info.playerCaptionsTracklistRenderer;
+			if (Array.isArray(list?.captionTracks)) {
+				const english = list.captionTracks.filter((track) => /^en(-|$)/i.test(track.languageCode));
+				const preferred = english.find((track) => track.kind !== "asr") || english[0];
+				if (preferred) list.captionTracks = [preferred];
+			}
+			return Response.json(info);
+		}
 		const timedTrackReady = /* @__PURE__ */ new Error("Timed track available");
 		let timedTrack;
 		async function transcriptFetch(params) {
@@ -546,7 +561,7 @@
 			segments = await fetchTranscript(videoId, {
 				signal,
 				videoFetch: request,
-				playerFetch: request,
+				playerFetch,
 				transcriptFetch
 			});
 		} catch (error) {

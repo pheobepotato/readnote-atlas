@@ -9,6 +9,12 @@ var ReadnoteTranscript = (() => {
     maxSeconds: 20,
   });
 
+  function needsCaptionRefresh(cached) {
+    if (!["player", "youtube"].includes(cached?.transcriptSource)) return false;
+    return !cached.captionTimingVersion || (!cached.captionSelectionVersion &&
+      !/^en(-|$)/i.test(cached.transcriptLanguage || ""));
+  }
+
   function normalizeText(text) {
     return String(text || "")
       .replace(/\s+/g, " ")
@@ -276,6 +282,7 @@ var ReadnoteTranscript = (() => {
     DISPLAY_MODE_STORAGE_KEY,
     isDisplayMode,
     saveDisplayMode,
+    needsCaptionRefresh,
     normalizeText,
     cleanCaption,
     wordTimings,

@@ -1925,8 +1925,8 @@ async function loadFromCache(videoId) {
       return null;
     }
 
-    // Share the worker's timing upgrade before restoring or re-saving an old transcript.
-    if (!cached.captionTimingVersion && ["player", "youtube"].includes(cached.transcriptSource) && youtubeTabId) {
+    // Share the worker's caption upgrade before restoring or re-saving an old transcript.
+    if (youtubeTabId && ReadnoteTranscript.needsCaptionRefresh(cached)) {
       await chrome.runtime.sendMessage({ action: "fetchTranscript", videoId, tabId: youtubeTabId });
       cached = (await chrome.storage.local.get(key))[key] || cached;
     }

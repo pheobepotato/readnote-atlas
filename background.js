@@ -910,20 +910,25 @@ async function loadTranscript(videoId, tabId, manual) {
   const key = `digest_${videoId}`;
   let cached = (await chrome.storage.local.get(key))[key];
   if (cached?.transcript?.length && Date.now() - cached.timestamp < digestLifetime) {
-    if (!cached.captionTimingVersion && Number.isInteger(tabId) &&
-        ["player", "youtube"].includes(cached.transcriptSource)) {
-      // Upgrade v0.4.0 caches in place. Never escalate a cache upgrade to a
-      // paid request, or discard the saved transcript when the track is gone.
+    if (Number.isInteger(tabId) && ReadnoteTranscript.needsCaptionRefresh(cached) &&
+        (manual || !(retryCaptionsAfter.get(videoId) > Date.now()))) {
+      // Recheck old non-English tracks with free sources only. A failed
+      // lookup must not erase the saved transcript or trigger a paid fallback.
       const source = cached.transcriptSource;
-      const data = await readTabCaptions(videoId, tabId, source).catch(() => null);
-      let updated = normalizeTranscriptPayload(data);
-      if (!updated.transcript.length || (cached.transcriptLanguage && updated.language !== cached.transcriptLanguage)) {
-        updated = normalizeTranscriptPayload({ lang: cached.transcriptLanguage,
+      const updated = await readFreeTranscript(videoId, tabId,
+        cached.captionTimingVersion ? ["player", "youtube"] : [source]);
+      if (updated && (!cached.transcriptLanguage || updated.language === cached.transcriptLanguage ||
+          /^en(-|$)/i.test(updated.language))) {
+        await saveTranscript(videoId, updated);
+      } else if (!cached.captionTimingVersion) {
+        const previous = normalizeTranscriptPayload({ lang: cached.transcriptLanguage,
           content: cached.transcript.map(item => ({
             text: item.text, offset: item.start * 1000, duration: item.duration * 1000,
           })) });
+        await saveTranscript(videoId, { ...previous, source });
+      } else {
+        deferCaptionRetry(videoId);
       }
-      await saveTranscript(videoId, { ...updated, source });
       cached = (await chrome.storage.local.get(key))[key];
     }
     return {
@@ -936,19 +941,7 @@ async function loadTranscript(videoId, tabId, manual) {
     message: "Could not load captions. Try Show transcript on YouTube and retry, or import a local subtitle file." };
   if (!manual && retryCaptionsAfter.get(videoId) > Date.now()) return missing;
 
-  let result;
-  for (const source of ["player", "youtube"]) {
-    try {
-      const data = await readTabCaptions(videoId, tabId, source);
-      const normalized = normalizeTranscriptPayload(data);
-      if (normalized.transcript.length) {
-        result = { success: true, ...normalized, source };
-        break;
-      }
-    } catch (error) {
-      debugLog("Caption source unavailable", source, error.name);
-    }
-  }
+  let result = await readFreeTranscript(videoId, tabId);
   if (!result) {
     const settings = await getSettings();
     if (settings.supadataEnabled && settings.supadataApiKey) {
@@ -956,13 +949,32 @@ async function loadTranscript(videoId, tabId, manual) {
     }
   }
   if (!result?.success) {
-    if (retryCaptionsAfter.size >= 100) retryCaptionsAfter.delete(retryCaptionsAfter.keys().next().value);
-    retryCaptionsAfter.set(videoId, Date.now() + 300_000);
+    deferCaptionRetry(videoId);
     return result || missing;
   }
   retryCaptionsAfter.delete(videoId);
   await saveTranscript(videoId, result);
   return result;
+}
+
+function deferCaptionRetry(videoId) {
+  if (retryCaptionsAfter.size >= 100) retryCaptionsAfter.delete(retryCaptionsAfter.keys().next().value);
+  retryCaptionsAfter.set(videoId, Date.now() + 300_000);
+}
+
+async function readFreeTranscript(videoId, tabId, sources = ["player", "youtube"]) {
+  for (const source of sources) {
+    try {
+      const data = await readTabCaptions(videoId, tabId, source);
+      const normalized = normalizeTranscriptPayload(data);
+      if (normalized.transcript.length) {
+        return { success: true, ...normalized, source };
+      }
+    } catch (error) {
+      debugLog("Caption source unavailable", source, error.name);
+    }
+  }
+  return null;
 }
 
 async function readTabCaptions(videoId, tabId, source) {
@@ -1004,9 +1016,10 @@ async function saveTranscript(videoId, result) {
   const latest = (await chrome.storage.local.get(key))[key];
   await chrome.storage.local.set({ [key]: {
     ...(latest && Date.now() - latest.timestamp < digestLifetime ? latest : {}),
+    ...(latest?.transcriptLanguage && latest.transcriptLanguage !== result.language ? { paragraphCache: {} } : {}),
     transcript: result.transcript, transcriptText: result.transcriptText,
     transcriptTimestamped: result.transcriptTextTimestamped, transcriptLanguage: result.language,
-    transcriptSource: result.source, captionTimingVersion: 1, timestamp: Date.now(),
+    transcriptSource: result.source, captionTimingVersion: 1, captionSelectionVersion: 1, timestamp: Date.now(),
   } });
 }
 
@@ -1340,7 +1353,7 @@ async function handleGetOverlayState(videoId, tabId) {
     : ReadnoteTranscript.DEFAULT_DISPLAY_MODE;
   if (mode === "off") return { success: true, mode, segments: [] };
   if (!cached?.transcript?.length || Date.now() - cached.timestamp >= digestLifetime ||
-      (!cached.captionTimingVersion && ["player", "youtube"].includes(cached.transcriptSource))) {
+      ReadnoteTranscript.needsCaptionRefresh(cached)) {
     const result = await handleFetchTranscript(videoId, tabId);
     if (!result.success) return { ...result, pending: false, mode };
     cached = (await chrome.storage.local.get(cacheKey))[cacheKey];

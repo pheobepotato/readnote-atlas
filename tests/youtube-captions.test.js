@@ -82,3 +82,54 @@ test("automatic captions keep word offsets even when the YouTube transcript pane
   assert.equal(result.content[0].offset, 1250);
   assert.equal(result.content[0].parts[1].tOffsetMs, 320);
 });
+
+function publicReader(tracks, xml = false) {
+  const h = player(tracks);
+  h.context.Response = Response;
+  h.context.fetch = async input => {
+    const url = new URL(input);
+    if (url.pathname === "/watch") return new Response('{"INNERTUBE_API_KEY":"test"}');
+    if (url.pathname === "/youtubei/v1/player") return Response.json(h.info);
+    assert.equal(url.pathname, "/api/timedtext");
+    h.requests.push(url);
+    const text = url.searchParams.get("lang") === "ar" ? "مرحبا" : "Hello";
+    if (url.searchParams.get("fmt") === "json3") {
+      return Response.json({ events: xml ? [] : [{ tStartMs: 0, dDurationMs: 1500, segs: [{ utf8: text }] }] });
+    }
+    return new Response('<transcript><text start="0" dur="1.5">' + text + '</text></transcript>');
+  };
+  return { ...h, read: () => h.context.ReadnoteCaptions.readPublicCaptions(id) };
+}
+
+test("public fallback selects English even when Arabic auto-captions come first", async () => {
+  const h = publicReader([track("ar", "asr"), track("en", "asr")]);
+  const result = await h.read();
+  assert.equal(result.content[0].text, "Hello");
+  assert.equal(result.lang, "en");
+  assert.deepEqual(h.requests.map(url => url.searchParams.get("lang")), ["en"]);
+});
+
+test("native and public readers agree on manual regional English, including XML fallback", async () => {
+  const tracks = [track("ar", "asr"), track("en", "asr"), track("en-GB")];
+  for (const h of [player(tracks), publicReader(tracks, true)]) {
+    assert.equal((await h.read()).lang, "en-GB");
+    assert.ok(h.requests.every(url => url.searchParams.get("lang") === "en-GB"));
+  }
+});
+
+test("a video with only Arabic captions keeps its original captions", async () => {
+  const h = publicReader([track("ar", "asr")]);
+  assert.equal((await h.read()).lang, "ar");
+});
+
+test("an open non-English panel cannot override a temporarily unavailable English track", async () => {
+  const h = player([track("en", "asr")]);
+  h.context.fetch = async () => ({ ok: false });
+  h.context.document.querySelector = () => ({
+    querySelector: () => ({ lang: "ar" }),
+    querySelectorAll: () => [{
+      querySelector: selector => ({ textContent: selector.includes("imestamp") ? "0:00" : "مرحبا" }),
+    }],
+  });
+  assert.equal(await h.read(), null);
+});
